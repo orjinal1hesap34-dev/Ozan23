@@ -1,0 +1,6 @@
+{
+  "name": "Oran Radar",
+  "description": "Harici sunucu olmadan tamamen cihaz üzerinde çalışan ekran taramalı canlı futbol oran ve Poisson tahmin radarı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
