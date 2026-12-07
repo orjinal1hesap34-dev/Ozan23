@@ -1,6 +1,7 @@
 package com.example.data.local
 
-import com.example.scanner.ScannedMatchData
+import com.example.scanner.ScannedOddsData
+import com.example.scanner.ScannedStatsData
 import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -10,6 +11,7 @@ import kotlin.math.abs
 data class MatchScanRecordResult(
     val match: MatchRadarEntity,
     val isFirstScan: Boolean,
+    val mergedBothSources: Boolean,
     val maxDropPercent: Double,
     val sharpDropTriggered: Boolean,
 )
@@ -20,9 +22,12 @@ class MatchRadarRepository(
     val allMatches: Flow<List<MatchRadarEntity>> = dao.observeAllMatches()
     val oddsHistory: Flow<List<OddsHistoryEntity>> = dao.observeOddsHistory()
 
-    suspend fun recordScannedMatch(scanned: ScannedMatchData): MatchScanRecordResult {
+    suspend fun recordOddsScan(
+        scanned: ScannedOddsData,
+        sourceLabel: String = "MANUAL",
+    ): MatchScanRecordResult {
         val now = System.currentTimeMillis()
-        val matchKey = buildDailyMatchKey(scanned.homeTeam, scanned.awayTeam, now)
+        val matchKey = findMatchingKeyOrCreate(scanned.homeTeam, scanned.awayTeam, now)
         val existing = dao.getMatchByKey(matchKey)
 
         if (existing == null) {
@@ -34,6 +39,9 @@ class MatchRadarRepository(
                 homeScore = scanned.homeScore,
                 awayScore = scanned.awayScore,
                 isLive = scanned.isLive,
+                hasOddsData = true,
+                hasStatsData = false,
+                lastScanSource = sourceLabel,
                 openingHomeOdd = scanned.homeOdd,
                 openingDrawOdd = scanned.drawOdd,
                 openingAwayOdd = scanned.awayOdd,
@@ -45,19 +53,15 @@ class MatchRadarRepository(
                 currentAwayOdd = scanned.awayOdd,
                 openingOver25Odd = scanned.over25Odd,
                 currentOver25Odd = scanned.over25Odd,
+                currentUnder25Odd = scanned.under25Odd,
+                bttsYesOdd = scanned.bttsYesOdd,
+                bttsNoOdd = scanned.bttsNoOdd,
                 cornerLine = scanned.cornerLine ?: 9.5,
                 cornerOverOdd = scanned.cornerOverOdd,
-                liveHomeCorners = scanned.liveHomeCorners,
-                liveAwayCorners = scanned.liveAwayCorners,
                 throwInLine = scanned.throwInLine ?: 39.5,
                 throwInOverOdd = scanned.throwInOverOdd,
                 redCardYesOdd = scanned.redCardYesOdd,
-                liveYellowCards = scanned.liveYellowCards,
-                homeDropPercent = 0.0,
-                drawDropPercent = 0.0,
-                awayDropPercent = 0.0,
-                hasSharpDropAlert = false,
-                rawScannedSnippet = scanned.rawSnippet,
+                rawOddsSnippet = scanned.rawSnippet,
                 firstScannedAt = now,
                 lastUpdatedAt = now,
                 scanCount = 1,
@@ -71,9 +75,9 @@ class MatchRadarRepository(
                     minute = newEntity.minute,
                     homeScore = newEntity.homeScore,
                     awayScore = newEntity.awayScore,
-                    homeOdd = newEntity.currentHomeOdd,
-                    drawOdd = newEntity.currentDrawOdd,
-                    awayOdd = newEntity.currentAwayOdd,
+                    homeOdd = scanned.homeOdd,
+                    drawOdd = scanned.drawOdd,
+                    awayOdd = scanned.awayOdd,
                     maxDropPercent = 0.0,
                     isSharpDrop = false,
                     recordedAt = now,
@@ -82,40 +86,99 @@ class MatchRadarRepository(
             return MatchScanRecordResult(
                 match = newEntity,
                 isFirstScan = true,
+                mergedBothSources = false,
                 maxDropPercent = 0.0,
                 sharpDropTriggered = false,
             )
         }
 
-        val oddsChanged =
-            abs(existing.currentHomeOdd - scanned.homeOdd) >= 0.005 ||
-                abs(existing.currentDrawOdd - scanned.drawOdd) >= 0.005 ||
-                abs(existing.currentAwayOdd - scanned.awayOdd) >= 0.005
+        val hadNoOddsBefore = !existing.hasOddsData
+        val openH = existing.openingHomeOdd ?: scanned.homeOdd
+        val openD = existing.openingDrawOdd ?: scanned.drawOdd
+        val openA = existing.openingAwayOdd ?: scanned.awayOdd
 
-        val prevHome = if (oddsChanged) existing.currentHomeOdd else existing.previousHomeOdd
-        val prevDraw = if (oddsChanged) existing.currentDrawOdd else existing.previousDrawOdd
-        val prevAway = if (oddsChanged) existing.currentAwayOdd else existing.previousAwayOdd
+        val currH = existing.currentHomeOdd ?: scanned.homeOdd
+        val currD = existing.currentDrawOdd ?: scanned.drawOdd
+        val currA = existing.currentAwayOdd ?: scanned.awayOdd
 
-        val homeDropFromOpen = calcDropPercent(existing.openingHomeOdd, scanned.homeOdd)
-        val drawDropFromOpen = calcDropPercent(existing.openingDrawOdd, scanned.drawOdd)
-        val awayDropFromOpen = calcDropPercent(existing.openingAwayOdd, scanned.awayOdd)
+        val oddsChanged = !hadNoOddsBefore && (
+            abs(currH - scanned.homeOdd) >= 0.005 ||
+                abs(currD - scanned.drawOdd) >= 0.005 ||
+                abs(currA - scanned.awayOdd) >= 0.005
+            )
 
-        val homeDropFromPrev = calcDropPercent(prevHome, scanned.homeOdd)
-        val drawDropFromPrev = calcDropPercent(prevDraw, scanned.drawOdd)
-        val awayDropFromPrev = calcDropPercent(prevAway, scanned.awayOdd)
+        val prevHome = if (hadNoOddsBefore) scanned.homeOdd else if (oddsChanged) currH else (existing.previousHomeOdd ?: currH)
+        val prevDraw = if (hadNoOddsBefore) scanned.drawOdd else if (oddsChanged) currD else (existing.previousDrawOdd ?: currD)
+        val prevAway = if (hadNoOddsBefore) scanned.awayOdd else if (oddsChanged) currA else (existing.previousAwayOdd ?: currA)
 
-        val effectiveHomeDrop = maxOf(homeDropFromOpen, homeDropFromPrev)
-        val effectiveDrawDrop = maxOf(drawDropFromOpen, drawDropFromPrev)
-        val effectiveAwayDrop = maxOf(awayDropFromOpen, awayDropFromPrev)
+        val effectiveHomeDrop = maxOf(
+            calcDropPercent(openH, scanned.homeOdd),
+            calcDropPercent(prevHome, scanned.homeOdd),
+        )
+        val effectiveDrawDrop = maxOf(
+            calcDropPercent(openD, scanned.drawOdd),
+            calcDropPercent(prevDraw, scanned.drawOdd),
+        )
+        val effectiveAwayDrop = maxOf(
+            calcDropPercent(openA, scanned.awayOdd),
+            calcDropPercent(prevAway, scanned.awayOdd),
+        )
 
         val maxDrop = maxOf(effectiveHomeDrop, effectiveDrawDrop, effectiveAwayDrop)
-        val sharpDrop = maxDrop >= SHARP_DROP_THRESHOLD_PERCENT
+        val sharpDrop = !hadNoOddsBefore && maxDrop >= SHARP_DROP_THRESHOLD_PERCENT
+
+        val recentHistory = dao.getRecentOddsHistoryForMatch(matchKey, limit = 5)
+        val latestRecord = recentHistory.firstOrNull()
+        val shouldInsertHistory = hadNoOddsBefore ||
+            oddsChanged ||
+            latestRecord == null ||
+            (now - latestRecord.recordedAt >= AUTO_SCAN_HISTORY_DEDUP_MS)
+
+        if (shouldInsertHistory) {
+            dao.insertHistory(
+                OddsHistoryEntity(
+                    matchKey = matchKey,
+                    homeTeam = if (existing.homeTeam == "Ev Sahibi" && scanned.homeTeam != "Ev Sahibi") scanned.homeTeam else existing.homeTeam,
+                    awayTeam = if (existing.awayTeam == "Deplasman" && scanned.awayTeam != "Deplasman") scanned.awayTeam else existing.awayTeam,
+                    minute = maxOf(existing.minute, scanned.minute),
+                    homeScore = maxOf(existing.homeScore, scanned.homeScore),
+                    awayScore = maxOf(existing.awayScore, scanned.awayScore),
+                    homeOdd = scanned.homeOdd,
+                    drawOdd = scanned.drawOdd,
+                    awayOdd = scanned.awayOdd,
+                    maxDropPercent = maxDrop,
+                    isSharpDrop = sharpDrop,
+                    recordedAt = now,
+                ),
+            )
+        }
+
+        val updatedHistoryWindow = dao.getRecentOddsHistoryForMatch(matchKey, limit = 5)
+        val (velocityPct, trendTeam) = computeOddsTrend(updatedHistoryWindow, scanned.homeOdd, scanned.drawOdd, scanned.awayOdd)
+
+        val mergedHome = if (existing.homeTeam == "Ev Sahibi" && scanned.homeTeam != "Ev Sahibi") scanned.homeTeam else existing.homeTeam
+        val mergedAway = if (existing.awayTeam == "Deplasman" && scanned.awayTeam != "Deplasman") scanned.awayTeam else existing.awayTeam
+        val momentumText = buildMomentumSummary(
+            homeTeam = mergedHome,
+            awayTeam = mergedAway,
+            velocityPct = velocityPct,
+            trendTeam = trendTeam,
+            homeMom = existing.homeShotAttackMomentum,
+            awayMom = existing.awayShotAttackMomentum,
+        )
 
         val updated = existing.copy(
+            homeTeam = mergedHome,
+            awayTeam = mergedAway,
             minute = maxOf(existing.minute, scanned.minute),
-            homeScore = scanned.homeScore,
-            awayScore = scanned.awayScore,
+            homeScore = maxOf(existing.homeScore, scanned.homeScore),
+            awayScore = maxOf(existing.awayScore, scanned.awayScore),
             isLive = scanned.isLive || existing.isLive,
+            hasOddsData = true,
+            lastScanSource = sourceLabel,
+            openingHomeOdd = openH,
+            openingDrawOdd = openD,
+            openingAwayOdd = openA,
             previousHomeOdd = prevHome,
             previousDrawOdd = prevDraw,
             previousAwayOdd = prevAway,
@@ -124,47 +187,293 @@ class MatchRadarRepository(
             currentAwayOdd = scanned.awayOdd,
             openingOver25Odd = existing.openingOver25Odd ?: scanned.over25Odd,
             currentOver25Odd = scanned.over25Odd ?: existing.currentOver25Odd,
+            currentUnder25Odd = scanned.under25Odd ?: existing.currentUnder25Odd,
+            bttsYesOdd = scanned.bttsYesOdd ?: existing.bttsYesOdd,
+            bttsNoOdd = scanned.bttsNoOdd ?: existing.bttsNoOdd,
             cornerLine = scanned.cornerLine ?: existing.cornerLine,
             cornerOverOdd = scanned.cornerOverOdd ?: existing.cornerOverOdd,
-            liveHomeCorners = scanned.liveHomeCorners ?: existing.liveHomeCorners,
-            liveAwayCorners = scanned.liveAwayCorners ?: existing.liveAwayCorners,
             throwInLine = scanned.throwInLine ?: existing.throwInLine,
             throwInOverOdd = scanned.throwInOverOdd ?: existing.throwInOverOdd,
             redCardYesOdd = scanned.redCardYesOdd ?: existing.redCardYesOdd,
-            liveYellowCards = maxOf(existing.liveYellowCards, scanned.liveYellowCards),
             homeDropPercent = effectiveHomeDrop,
             drawDropPercent = effectiveDrawDrop,
             awayDropPercent = effectiveAwayDrop,
             hasSharpDropAlert = sharpDrop || existing.hasSharpDropAlert,
-            rawScannedSnippet = scanned.rawSnippet,
+            oddsDropVelocityPct = velocityPct,
+            oddsTrendTeam = trendTeam,
+            momentumSummary = momentumText,
+            rawOddsSnippet = scanned.rawSnippet,
             lastUpdatedAt = now,
             scanCount = existing.scanCount + 1,
         )
 
         dao.upsertMatch(updated)
-        dao.insertHistory(
-            OddsHistoryEntity(
-                matchKey = matchKey,
-                homeTeam = updated.homeTeam,
-                awayTeam = updated.awayTeam,
-                minute = updated.minute,
-                homeScore = updated.homeScore,
-                awayScore = updated.awayScore,
-                homeOdd = updated.currentHomeOdd,
-                drawOdd = updated.currentDrawOdd,
-                awayOdd = updated.currentAwayOdd,
-                maxDropPercent = maxDrop,
-                isSharpDrop = sharpDrop,
-                recordedAt = now,
-            ),
-        )
 
         return MatchScanRecordResult(
             match = updated,
-            isFirstScan = false,
+            isFirstScan = hadNoOddsBefore && !existing.hasStatsData,
+            mergedBothSources = updated.hasOddsData && updated.hasStatsData,
             maxDropPercent = maxDrop,
             sharpDropTriggered = sharpDrop,
         )
+    }
+
+    suspend fun recordStatsScan(
+        scanned: ScannedStatsData,
+        sourceLabel: String = "MANUAL",
+    ): MatchScanRecordResult {
+        val now = System.currentTimeMillis()
+        val matchKey = findMatchingKeyOrCreate(scanned.homeTeam, scanned.awayTeam, now)
+        val existing = dao.getMatchByKey(matchKey)
+
+        val statsSnap = StatsHistoryEntity(
+            matchKey = matchKey,
+            minute = maxOf(existing?.minute ?: 0, scanned.minute),
+            homeScore = maxOf(existing?.homeScore ?: 0, scanned.homeScore),
+            awayScore = maxOf(existing?.awayScore ?: 0, scanned.awayScore),
+            homeShots = scanned.homeShots ?: existing?.homeShots ?: 0,
+            awayShots = scanned.awayShots ?: existing?.awayShots ?: 0,
+            homeShotsOnTarget = scanned.homeShotsOnTarget ?: existing?.homeShotsOnTarget ?: 0,
+            awayShotsOnTarget = scanned.awayShotsOnTarget ?: existing?.awayShotsOnTarget ?: 0,
+            homeDangerousAttacks = scanned.homeDangerousAttacks ?: existing?.homeDangerousAttacks ?: 0,
+            awayDangerousAttacks = scanned.awayDangerousAttacks ?: existing?.awayDangerousAttacks ?: 0,
+            liveHomeCorners = scanned.liveHomeCorners ?: existing?.liveHomeCorners ?: 0,
+            liveAwayCorners = scanned.liveAwayCorners ?: existing?.liveAwayCorners ?: 0,
+            homeXg = scanned.homeXg ?: existing?.homeXg,
+            awayXg = scanned.awayXg ?: existing?.awayXg,
+            recordedAt = now,
+        )
+
+        val recentStats = dao.getRecentStatsHistoryForMatch(matchKey, limit = 5)
+        val latestStats = recentStats.firstOrNull()
+        val statsChanged = latestStats == null ||
+            latestStats.homeShots != statsSnap.homeShots ||
+            latestStats.awayShots != statsSnap.awayShots ||
+            latestStats.homeShotsOnTarget != statsSnap.homeShotsOnTarget ||
+            latestStats.awayShotsOnTarget != statsSnap.awayShotsOnTarget ||
+            latestStats.homeDangerousAttacks != statsSnap.homeDangerousAttacks ||
+            latestStats.awayDangerousAttacks != statsSnap.awayDangerousAttacks ||
+            latestStats.liveHomeCorners != statsSnap.liveHomeCorners ||
+            latestStats.liveAwayCorners != statsSnap.liveAwayCorners
+
+        if (statsChanged || (latestStats != null && now - latestStats.recordedAt >= AUTO_SCAN_HISTORY_DEDUP_MS)) {
+            dao.insertStatsHistory(statsSnap)
+        }
+
+        val statsWindow = dao.getRecentStatsHistoryForMatch(matchKey, limit = 5)
+        val (homeMom, awayMom) = computeStatsMomentum(statsWindow)
+
+        if (existing == null) {
+            val momentumText = buildMomentumSummary(
+                homeTeam = scanned.homeTeam,
+                awayTeam = scanned.awayTeam,
+                velocityPct = 0.0,
+                trendTeam = 0,
+                homeMom = homeMom,
+                awayMom = awayMom,
+            )
+            val newEntity = MatchRadarEntity(
+                matchKey = matchKey,
+                homeTeam = scanned.homeTeam,
+                awayTeam = scanned.awayTeam,
+                minute = scanned.minute,
+                homeScore = scanned.homeScore,
+                awayScore = scanned.awayScore,
+                isLive = scanned.isLive,
+                hasOddsData = false,
+                hasStatsData = true,
+                lastScanSource = sourceLabel,
+                homePossessionPct = scanned.homePossessionPct,
+                awayPossessionPct = scanned.awayPossessionPct,
+                homeShots = scanned.homeShots,
+                awayShots = scanned.awayShots,
+                homeShotsOnTarget = scanned.homeShotsOnTarget,
+                awayShotsOnTarget = scanned.awayShotsOnTarget,
+                homeDangerousAttacks = scanned.homeDangerousAttacks,
+                awayDangerousAttacks = scanned.awayDangerousAttacks,
+                liveHomeCorners = scanned.liveHomeCorners,
+                liveAwayCorners = scanned.liveAwayCorners,
+                homeFouls = scanned.homeFouls,
+                awayFouls = scanned.awayFouls,
+                homeYellowCards = scanned.homeYellowCards,
+                awayYellowCards = scanned.awayYellowCards,
+                homeRedCards = scanned.homeRedCards,
+                awayRedCards = scanned.awayRedCards,
+                homeXg = scanned.homeXg,
+                awayXg = scanned.awayXg,
+                homeFormText = scanned.homeFormText,
+                awayFormText = scanned.awayFormText,
+                homeShotAttackMomentum = homeMom,
+                awayShotAttackMomentum = awayMom,
+                momentumSummary = momentumText,
+                homeMissingOrRedCard = scanned.homeRedCards > 0,
+                awayMissingOrRedCard = scanned.awayRedCards > 0,
+                rawStatsSnippet = scanned.rawSnippet,
+                firstScannedAt = now,
+                lastUpdatedAt = now,
+                scanCount = 1,
+            )
+            dao.upsertMatch(newEntity)
+            return MatchScanRecordResult(
+                match = newEntity,
+                isFirstScan = true,
+                mergedBothSources = false,
+                maxDropPercent = 0.0,
+                sharpDropTriggered = false,
+            )
+        }
+
+        val mergedHome = if (existing.homeTeam == "Ev Sahibi" && scanned.homeTeam != "Ev Sahibi") scanned.homeTeam else existing.homeTeam
+        val mergedAway = if (existing.awayTeam == "Deplasman" && scanned.awayTeam != "Deplasman") scanned.awayTeam else existing.awayTeam
+        val momentumText = buildMomentumSummary(
+            homeTeam = mergedHome,
+            awayTeam = mergedAway,
+            velocityPct = existing.oddsDropVelocityPct,
+            trendTeam = existing.oddsTrendTeam,
+            homeMom = homeMom,
+            awayMom = awayMom,
+        )
+
+        val updated = existing.copy(
+            homeTeam = mergedHome,
+            awayTeam = mergedAway,
+            minute = maxOf(existing.minute, scanned.minute),
+            homeScore = maxOf(existing.homeScore, scanned.homeScore),
+            awayScore = maxOf(existing.awayScore, scanned.awayScore),
+            isLive = scanned.isLive || existing.isLive,
+            hasStatsData = true,
+            lastScanSource = sourceLabel,
+            homePossessionPct = scanned.homePossessionPct ?: existing.homePossessionPct,
+            awayPossessionPct = scanned.awayPossessionPct ?: existing.awayPossessionPct,
+            homeShots = scanned.homeShots ?: existing.homeShots,
+            awayShots = scanned.awayShots ?: existing.awayShots,
+            homeShotsOnTarget = scanned.homeShotsOnTarget ?: existing.homeShotsOnTarget,
+            awayShotsOnTarget = scanned.awayShotsOnTarget ?: existing.awayShotsOnTarget,
+            homeDangerousAttacks = scanned.homeDangerousAttacks ?: existing.homeDangerousAttacks,
+            awayDangerousAttacks = scanned.awayDangerousAttacks ?: existing.awayDangerousAttacks,
+            liveHomeCorners = scanned.liveHomeCorners ?: existing.liveHomeCorners,
+            liveAwayCorners = scanned.liveAwayCorners ?: existing.liveAwayCorners,
+            homeFouls = scanned.homeFouls ?: existing.homeFouls,
+            awayFouls = scanned.awayFouls ?: existing.awayFouls,
+            homeYellowCards = maxOf(existing.homeYellowCards, scanned.homeYellowCards),
+            awayYellowCards = maxOf(existing.awayYellowCards, scanned.awayYellowCards),
+            homeRedCards = maxOf(existing.homeRedCards, scanned.homeRedCards),
+            awayRedCards = maxOf(existing.awayRedCards, scanned.awayRedCards),
+            homeXg = scanned.homeXg ?: existing.homeXg,
+            awayXg = scanned.awayXg ?: existing.awayXg,
+            homeFormText = scanned.homeFormText ?: existing.homeFormText,
+            awayFormText = scanned.awayFormText ?: existing.awayFormText,
+            homeShotAttackMomentum = homeMom,
+            awayShotAttackMomentum = awayMom,
+            momentumSummary = momentumText,
+            homeMissingOrRedCard = existing.homeMissingOrRedCard || scanned.homeRedCards > 0,
+            awayMissingOrRedCard = existing.awayMissingOrRedCard || scanned.awayRedCards > 0,
+            rawStatsSnippet = scanned.rawSnippet,
+            lastUpdatedAt = now,
+            scanCount = existing.scanCount + 1,
+        )
+        dao.upsertMatch(updated)
+
+        return MatchScanRecordResult(
+            match = updated,
+            isFirstScan = !existing.hasOddsData && !existing.hasStatsData,
+            mergedBothSources = updated.hasOddsData && updated.hasStatsData,
+            maxDropPercent = maxOf(updated.homeDropPercent, updated.drawDropPercent, updated.awayDropPercent),
+            sharpDropTriggered = updated.hasSharpDropAlert,
+        )
+    }
+
+    private fun computeOddsTrend(
+        recentDesc: List<OddsHistoryEntity>,
+        currentHome: Double,
+        currentDraw: Double,
+        currentAway: Double,
+    ): Pair<Double, Int> {
+        if (recentDesc.size < 2) return 0.0 to 0
+        val oldest = recentDesc.last()
+        val dropH = calcDropPercent(oldest.homeOdd, currentHome)
+        val dropD = calcDropPercent(oldest.drawOdd, currentDraw)
+        val dropA = calcDropPercent(oldest.awayOdd, currentAway)
+        val maxVal = maxOf(dropH, dropD, dropA)
+        if (maxVal < 1.5) return 0.0 to 0
+        val team = when (maxVal) {
+            dropH -> 1
+            dropA -> 2
+            else -> 3
+        }
+        return maxVal to team
+    }
+
+    private fun computeStatsMomentum(recentDesc: List<StatsHistoryEntity>): Pair<Double, Double> {
+        if (recentDesc.size < 2) return 0.0 to 0.0
+        val newest = recentDesc.first()
+        val oldest = recentDesc.last()
+
+        val dShotH = (newest.homeShots - oldest.homeShots).coerceAtLeast(0)
+        val dShotA = (newest.awayShots - oldest.awayShots).coerceAtLeast(0)
+        val dSotH = (newest.homeShotsOnTarget - oldest.homeShotsOnTarget).coerceAtLeast(0)
+        val dSotA = (newest.awayShotsOnTarget - oldest.awayShotsOnTarget).coerceAtLeast(0)
+        val dDaH = (newest.homeDangerousAttacks - oldest.homeDangerousAttacks).coerceAtLeast(0)
+        val dDaA = (newest.awayDangerousAttacks - oldest.awayDangerousAttacks).coerceAtLeast(0)
+        val dCorH = (newest.liveHomeCorners - oldest.liveHomeCorners).coerceAtLeast(0)
+        val dCorA = (newest.liveAwayCorners - oldest.liveAwayCorners).coerceAtLeast(0)
+
+        val homeMom = (dSotH * 3.5 + dShotH * 1.4 + dCorH * 1.8 + dDaH * 0.35).coerceIn(0.0, 40.0)
+        val awayMom = (dSotA * 3.5 + dShotA * 1.4 + dCorA * 1.8 + dDaA * 0.35).coerceIn(0.0, 40.0)
+        return homeMom to awayMom
+    }
+
+    private fun buildMomentumSummary(
+        homeTeam: String,
+        awayTeam: String,
+        velocityPct: Double,
+        trendTeam: Int,
+        homeMom: Double,
+        awayMom: Double,
+    ): String {
+        val parts = mutableListOf<String>()
+        if (velocityPct >= 2.0) {
+            val label = when (trendTeam) {
+                1 -> "MS1 ($homeTeam)"
+                2 -> "MS2 ($awayTeam)"
+                3 -> "MSX"
+                else -> "Oran"
+            }
+            parts += String.format(Locale.US, "%s -%%%.1f son tarama hızı", label, velocityPct)
+        }
+        if (homeMom >= 3.0 || awayMom >= 3.0) {
+            if (homeMom >= awayMom + 1.5) {
+                parts += String.format(Locale.US, "%s şut/atak ivmesi (+%.1f)", homeTeam, homeMom)
+            } else if (awayMom >= homeMom + 1.5) {
+                parts += String.format(Locale.US, "%s şut/atak ivmesi (+%.1f)", awayTeam, awayMom)
+            } else {
+                parts += "Karşılıklı yüksek tempo ivmesi"
+            }
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private suspend fun findMatchingKeyOrCreate(
+        homeTeam: String,
+        awayTeam: String,
+        timestampMs: Long,
+    ): String {
+        val exactKey = buildDailyMatchKey(homeTeam, awayTeam, timestampMs)
+        if (dao.getMatchByKey(exactKey) != null) return exactKey
+
+        val normH = normalizeTeamName(homeTeam)
+        val normA = normalizeTeamName(awayTeam)
+        if (normH.length < 3 || normA.length < 3) return exactKey
+
+        val daySuffix = "__${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(timestampMs))}"
+        val existingToday = dao.getAllMatchesOnce().filter { it.matchKey.endsWith(daySuffix) }
+        val fuzzyMatch = existingToday.firstOrNull { candidate ->
+            val ch = normalizeTeamName(candidate.homeTeam)
+            val ca = normalizeTeamName(candidate.awayTeam)
+            (ch.contains(normH) || normH.contains(ch)) &&
+                (ca.contains(normA) || normA.contains(ca))
+        }
+        return fuzzyMatch?.matchKey ?: exactKey
     }
 
     suspend fun updateTacticalFlags(
@@ -190,10 +499,12 @@ class MatchRadarRepository(
     suspend fun deleteMatch(matchKey: String) {
         dao.deleteMatch(matchKey)
         dao.deleteHistoryForMatch(matchKey)
+        dao.deleteStatsHistoryForMatch(matchKey)
     }
 
     companion object {
         const val SHARP_DROP_THRESHOLD_PERCENT = 8.0
+        private const val AUTO_SCAN_HISTORY_DEDUP_MS = 15_000L
 
         fun calcDropPercent(baselineOdd: Double, currentOdd: Double): Double {
             if (baselineOdd <= 1.0 || currentOdd <= 1.0) return 0.0
@@ -205,17 +516,27 @@ class MatchRadarRepository(
             return "${normalizeTeamName(homeTeam)}__vs__${normalizeTeamName(awayTeam)}__$day"
         }
 
-        private fun normalizeTeamName(name: String): String {
-            val tr = Locale.forLanguageTag("tr-TR")
-            return name
-                .lowercase(tr)
-                .replace('ç', 'c')
-                .replace('ğ', 'g')
-                .replace('ı', 'i')
-                .replace('ö', 'o')
-                .replace('ş', 's')
-                .replace('ü', 'u')
+        fun normalizeTeamName(name: String): String {
+            val sb = StringBuilder(name.length)
+            for (ch in name) {
+                sb.append(
+                    when (ch) {
+                        'ç', 'Ç' -> 'c'
+                        'ğ', 'Ğ' -> 'g'
+                        'ı', 'İ', 'I' -> 'i'
+                        'ö', 'Ö' -> 'o'
+                        'ş', 'Ş' -> 's'
+                        'ü', 'Ü' -> 'u'
+                        else -> ch.lowercaseChar()
+                    },
+                )
+            }
+            return sb.toString()
                 .replace(Regex("[^a-z0-9]"), "")
+                .removeSuffix("fk")
+                .removeSuffix("sk")
+                .removeSuffix("fc")
+                .removeSuffix("as")
         }
     }
 }

@@ -22,10 +22,16 @@ object CornerRobot {
         match: MatchRadarEntity,
         resultAnalysis: MatchResultAnalysis,
         goalAnalysis: GoalAnalysis,
+        mode: AnalysisMode,
     ): CornerAnalysis {
         val line = match.cornerLine.coerceIn(5.5, 14.5)
         val remainingRatio = if (match.isLive && match.minute > 0) {
             ((90 - match.minute).coerceIn(4, 90)) / 90.0
+        } else {
+            1.0
+        }
+        val elapsedRatio = if (match.isLive && match.minute > 0) {
+            (match.minute.coerceIn(5, 90)) / 90.0
         } else {
             1.0
         }
@@ -34,14 +40,36 @@ object CornerRobot {
         val expectedGoalIntensity = (goalAnalysis.lambdaHomeRemaining + goalAnalysis.lambdaAwayRemaining)
             .coerceIn(0.4, 3.8)
 
-        // Base 90-min corner expectation ~ 9.6, scaled by goal tempo, pressure flags & trailing team push
         var baseFullMatchCorners = 9.2 + (expectedGoalIntensity * 0.45)
         if (match.cornerOverOdd != null && match.cornerOverOdd in 1.15..4.50) {
             val oddImplied = (1.0 / match.cornerOverOdd) * 0.94
             baseFullMatchCorners = line + ((oddImplied - 0.5) * 3.8)
         }
+
+        // Stats corner & wing attack pace adjustment
+        if (match.hasStatsData) {
+            val totalDa = (match.homeDangerousAttacks ?: 0) + (match.awayDangerousAttacks ?: 0)
+            val totalShots = (match.homeShots ?: 0) + (match.awayShots ?: 0)
+            if (match.isLive && match.minute >= 10) {
+                val cornerPace = currentTotalCorners / elapsedRatio
+                val attackPace = (totalDa / elapsedRatio) * 0.045 + (totalShots / elapsedRatio) * 0.14
+                val statsFullEstimate = (cornerPace * 0.65 + (6.8 + attackPace) * 0.35).coerceIn(5.5, 16.5)
+                baseFullMatchCorners = if (mode == AnalysisMode.STATS_ONLY) {
+                    statsFullEstimate
+                } else {
+                    baseFullMatchCorners * 0.45 + statsFullEstimate * 0.55
+                }
+            } else if (totalDa > 0 || totalShots > 0) {
+                val attackAdd = ((totalDa * 0.03) + (totalShots * 0.09)).coerceIn(0.0, 2.5)
+                baseFullMatchCorners = (baseFullMatchCorners + attackAdd - 0.8).coerceIn(6.5, 15.0)
+            }
+        }
+
         if (match.homePressureAttack) baseFullMatchCorners += 1.4
         if (match.awayPressureAttack) baseFullMatchCorners += 1.4
+        if (match.homeShotAttackMomentum + match.awayShotAttackMomentum >= 8.0) {
+            baseFullMatchCorners += 0.9
+        }
         if (match.isLive && abs(match.homeScore - match.awayScore) == 1 && match.minute >= 60) {
             baseFullMatchCorners += 1.1
         }
@@ -63,12 +91,22 @@ object CornerRobot {
             String.format(Locale.US, "%.1f Korner ALT", line)
         }
 
-        // Team corner dominance
+        // Team corner dominance combining result share + live corners + dangerous attacks + shots + momentum
         var homePower = resultAnalysis.trueHomePct.toDouble()
         var awayPower = resultAnalysis.trueAwayPct.toDouble()
+        if (match.hasStatsData) {
+            homePower += (match.liveHomeCorners ?: 0) * 6.5
+            awayPower += (match.liveAwayCorners ?: 0) * 6.5
+            homePower += (match.homeDangerousAttacks ?: 0) * 0.45
+            awayPower += (match.awayDangerousAttacks ?: 0) * 0.45
+            homePower += (match.homeShots ?: 0) * 1.4
+            awayPower += (match.awayShots ?: 0) * 1.4
+            homePower += match.homeShotAttackMomentum * 0.9
+            awayPower += match.awayShotAttackMomentum * 0.9
+        }
         if (match.homePressureAttack) homePower += 22.0
         if (match.awayPressureAttack) awayPower += 22.0
-        if (match.homeScore < match.awayScore && match.isLive) homePower += 14.0 // chasing team pushes wings
+        if (match.homeScore < match.awayScore && match.isLive) homePower += 14.0
         if (match.awayScore < match.homeScore && match.isLive) awayPower += 14.0
         if (match.homeMissingOrRedCard) homePower *= 0.72
         if (match.awayMissingOrRedCard) awayPower *= 0.72
@@ -83,9 +121,10 @@ object CornerRobot {
             else -> "Korner Dağılımı Dengeli"
         }
 
-        val ouConfidence = (maxOf(overProb, underProb) * 0.86 + 6 + if (match.cornerOverOdd != null) 6 else 0)
-            .roundToInt().coerceIn(22, 93)
-        val teamConfidence = (maxOf(homeShare, awayShare) * 0.82 + 8).roundToInt().coerceIn(20, 92)
+        val statsBonus = if (match.hasStatsData) 4 else 0
+        val ouConfidence = (maxOf(overProb, underProb) * 0.85 + 5 + statsBonus + if (match.cornerOverOdd != null) 5 else 0)
+            .roundToInt().coerceIn(22, 94)
+        val teamConfidence = (maxOf(homeShare, awayShare) * 0.82 + 6 + statsBonus).roundToInt().coerceIn(20, 93)
 
         val predictions = listOf(
             RankedPrediction(

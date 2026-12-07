@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
                         )
                         overlaySettingsLauncher.launch(intent)
                     },
+                    onOpenAccessibilitySettings = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
                     onToggleFloatingRadar = {
                         if (isServiceRunning) {
                             FloatingRadarService.stop(this)
@@ -128,6 +131,7 @@ class MainActivity : ComponentActivity() {
                             requestMediaProjection()
                         }
                     },
+                    onSelectScanMode = viewModel::selectScanMode,
                     onPickScreenshotScan = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(
@@ -135,12 +139,19 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     },
-                    onSubmitTextScan = { rawText ->
-                        viewModel.scanRawText(rawText)
+                    onSubmitTextScan = { rawText, mode ->
+                        viewModel.scanRawText(rawText, mode)
                     },
                     onSelectTab = viewModel::selectTab,
                     onToggleFlag = viewModel::toggleTacticalFlag,
                     onDeleteMatch = viewModel::deleteMatch,
+                    onSetAutoScanEnabled = viewModel::setAutoScanEnabled,
+                    onSetAutoScanInterval = viewModel::setAutoScanInterval,
+                    onSetSignalThreshold = viewModel::setSignalConfidenceThreshold,
+                    onSetVibrationEnabled = viewModel::setVibrationEnabled,
+                    onSetSoundEnabled = viewModel::setSoundEnabled,
+                    onSetPreferAccessibility = viewModel::setPreferAccessibility,
+                    onTestAlerts = viewModel::testAlerts,
                     onDismissBanner = viewModel::dismissBanner,
                 )
             }

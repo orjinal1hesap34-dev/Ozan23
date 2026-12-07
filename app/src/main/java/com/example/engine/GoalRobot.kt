@@ -11,6 +11,8 @@ data class GoalAnalysis(
     val lambdaHomeRemaining: Double,
     val lambdaAwayRemaining: Double,
     val projectedTotalGoals: Double,
+    val statsProjectedTotalGoals: Double?,
+    val statsOver25Pct: Int?,
     val over25Pct: Int,
     val under25Pct: Int,
     val bttsYesPct: Int,
@@ -26,55 +28,103 @@ object GoalRobot {
 
     private const val MAX_POISSON_GOALS = 8
 
-    fun analyze(match: MatchRadarEntity, resultAnalysis: MatchResultAnalysis): GoalAnalysis {
+    fun analyze(
+        match: MatchRadarEntity,
+        resultAnalysis: MatchResultAnalysis,
+        mode: AnalysisMode,
+    ): GoalAnalysis {
         val pH = resultAnalysis.trueHomePct / 100.0
         val pD = resultAnalysis.trueDrawPct / 100.0
         val pA = resultAnalysis.trueAwayPct / 100.0
-
-        val fullMatchLambdaTotal = estimateFullMatchTotalLambda(
-            over25Odd = match.currentOver25Odd,
-            pHome = pH,
-            pDraw = pD,
-            pAway = pA,
-        )
 
         val remainingFraction = if (match.isLive && match.minute > 0) {
             ((90 - match.minute).coerceIn(4, 90)) / 90.0
         } else {
             1.0
         }
+        val elapsedFraction = if (match.isLive && match.minute > 0) {
+            (match.minute.coerceIn(5, 90)) / 90.0
+        } else {
+            1.0
+        }
 
-        val scoreDiff = abs(match.homeScore - match.awayScore)
-        val liveUrgencyBoost = if (match.isLive && match.minute in 58..86 && scoreDiff <= 1) 1.12 else 1.0
-        val targetRemainingTotal = (fullMatchLambdaTotal * remainingFraction * liveUrgencyBoost)
-            .coerceIn(0.18, 4.40)
+        // 1. Odds-based remaining lambda
+        val oddsFullLambda = estimateFullMatchTotalLambda(
+            over25Odd = match.currentOver25Odd,
+            under25Odd = match.currentUnder25Odd,
+            pHome = pH,
+            pDraw = pD,
+            pAway = pA,
+        )
+        val oddsRemainingPair = solveTeamLambdasFromTotal(
+            match = match,
+            targetRemainingTotal = (oddsFullLambda * remainingFraction).coerceIn(0.18, 4.40),
+            pH = pH,
+            pD = pD,
+            pA = pA,
+        )
 
-        var bestAlpha = 0.5
-        var bestError = Double.MAX_VALUE
-        for (step in 10..90 step 2) {
-            val alpha = step / 100.0
-            val lH = targetRemainingTotal * alpha
-            val lA = targetRemainingTotal * (1.0 - alpha)
-            val (simH, simD, simA) = simulateOutcomeProbs(match.homeScore, match.awayScore, lH, lA)
-            val err = abs(simH - pH) + abs(simD - pD) + abs(simA - pA)
-            if (err < bestError) {
-                bestError = err
-                bestAlpha = alpha
+        // 2. Stats-based remaining lambda (from xG, shots on target, total shots, dangerous attacks)
+        val statsLambdas = if (match.hasStatsData) {
+            estimateLambdasFromStats(match, elapsedFraction, remainingFraction)
+        } else {
+            null
+        }
+
+        val statsProjectedTotalGoals = statsLambdas?.let {
+            match.homeScore + match.awayScore + it.first + it.second
+        }
+        val statsOver25Pct = statsLambdas?.let {
+            computeOver25Probability(
+                match.homeScore,
+                match.awayScore,
+                it.first,
+                it.second,
+            )
+        }?.let { (it * 100.0).roundToInt().coerceIn(1, 99) }
+
+        var lambdaH: Double
+        var lambdaA: Double
+        when (mode) {
+            AnalysisMode.ODDS_ONLY -> {
+                lambdaH = oddsRemainingPair.first
+                lambdaA = oddsRemainingPair.second
+            }
+            AnalysisMode.STATS_ONLY -> {
+                val sl = statsLambdas ?: oddsRemainingPair
+                lambdaH = sl.first
+                lambdaA = sl.second
+            }
+            AnalysisMode.FUSION_COMBINED -> {
+                val sl = statsLambdas
+                if (sl != null) {
+                    val statsWeight = if (match.isLive && match.minute >= 20) 0.58 else 0.45
+                    val oddsWeight = 1.0 - statsWeight
+                    lambdaH = oddsRemainingPair.first * oddsWeight + sl.first * statsWeight
+                    lambdaA = oddsRemainingPair.second * oddsWeight + sl.second * statsWeight
+                } else {
+                    lambdaH = oddsRemainingPair.first
+                    lambdaA = oddsRemainingPair.second
+                }
             }
         }
 
-        var lambdaH = targetRemainingTotal * bestAlpha
-        var lambdaA = targetRemainingTotal * (1.0 - bestAlpha)
+        // Live urgency when match is tight late
+        val scoreDiff = abs(match.homeScore - match.awayScore)
+        if (match.isLive && match.minute in 58..86 && scoreDiff <= 1) {
+            lambdaH *= 1.09
+            lambdaA *= 1.09
+        }
 
         // Odds drop momentum
         lambdaH *= when {
-            match.homeDropPercent >= 8.0 -> 1.15
-            match.homeDropPercent >= 4.0 -> 1.07
+            match.homeDropPercent >= 8.0 -> 1.14
+            match.homeDropPercent >= 4.0 -> 1.06
             else -> 1.0
         }
         lambdaA *= when {
-            match.awayDropPercent >= 8.0 -> 1.15
-            match.awayDropPercent >= 4.0 -> 1.07
+            match.awayDropPercent >= 8.0 -> 1.14
+            match.awayDropPercent >= 4.0 -> 1.06
             else -> 1.0
         }
         if (match.drawDropPercent >= 8.0) {
@@ -93,8 +143,16 @@ object GoalRobot {
         }
         if (match.homeInjuryImpact) lambdaH *= 0.86
         if (match.awayInjuryImpact) lambdaA *= 0.86
-        if (match.homePressureAttack) lambdaH *= 1.22
-        if (match.awayPressureAttack) lambdaA *= 1.22
+        if (match.homePressureAttack) lambdaH *= 1.20
+        if (match.awayPressureAttack) lambdaA *= 1.20
+
+        // Live auto-scan shot/attack momentum boost
+        if (match.homeShotAttackMomentum >= 4.0) {
+            lambdaH *= 1.0 + (match.homeShotAttackMomentum * 0.007).coerceAtMost(0.18)
+        }
+        if (match.awayShotAttackMomentum >= 4.0) {
+            lambdaA *= 1.0 + (match.awayShotAttackMomentum * 0.007).coerceAtMost(0.18)
+        }
 
         lambdaH = lambdaH.coerceIn(0.05, 4.00)
         lambdaA = lambdaA.coerceIn(0.05, 4.00)
@@ -114,11 +172,9 @@ object GoalRobot {
             }
         }
 
-        // Probability that Home / Away finishes with >= 1 goal (or scores next)
         val homeScoresProb = if (match.homeScore >= 1) 1.0 else (1.0 - homeDist[0])
         val awayScoresProb = if (match.awayScore >= 1) 1.0 else (1.0 - awayDist[0])
 
-        // Probability that Home / Away reaches 3+ total goals (2.5 Üst individual team!)
         val homeNeed = (3 - match.homeScore).coerceAtLeast(0)
         val awayNeed = (3 - match.awayScore).coerceAtLeast(0)
         val homeThreePlusProb = if (homeNeed == 0) {
@@ -141,7 +197,8 @@ object GoalRobot {
         val homeThreePlusPct = (homeThreePlusProb * 100.0).roundToInt().coerceIn(1, 99)
         val awayThreePlusPct = (awayThreePlusProb * 100.0).roundToInt().coerceIn(1, 99)
 
-        val dropBoost = if (match.hasSharpDropAlert) 7 else 0
+        val dropBoost = if (match.hasSharpDropAlert) 6 else 0
+        val fusionBoost = if (mode == AnalysisMode.FUSION_COMBINED) 4 else 0
         val ouPick = if (over25Pct >= 52) "2.5 ÜST" else "2.5 ALT"
         val ouPct = maxOf(over25Pct, under25Pct)
         val bttsPick = if (bttsYesPct >= 52) "KG VAR" else "KG YOK"
@@ -158,7 +215,7 @@ object GoalRobot {
                 marketTitle = "Toplam Gol 2.5",
                 pickLabel = ouPick,
                 probabilityPct = ouPct,
-                confidenceScore = (ouPct * 0.90 + 6 + dropBoost).roundToInt().coerceIn(20, 96),
+                confidenceScore = (ouPct * 0.90 + 5 + dropBoost + fusionBoost).roundToInt().coerceIn(20, 96),
                 valueNote = String.format(Locale.US, "Tahmini toplam %.2f gol", match.homeScore + match.awayScore + lambdaH + lambdaA),
             ),
             RankedPrediction(
@@ -168,7 +225,7 @@ object GoalRobot {
                 marketTitle = "Karşılıklı Gol",
                 pickLabel = bttsPick,
                 probabilityPct = bttsPct,
-                confidenceScore = (bttsPct * 0.88 + 5 + dropBoost / 2).roundToInt().coerceIn(20, 95),
+                confidenceScore = (bttsPct * 0.88 + 4 + dropBoost / 2 + fusionBoost).roundToInt().coerceIn(20, 95),
                 valueNote = String.format(Locale.US, "λ Ev %.2f · λ Dep %.2f", lambdaH, lambdaA),
             ),
             RankedPrediction(
@@ -178,7 +235,7 @@ object GoalRobot {
                 marketTitle = "${match.homeTeam} Gol Atar",
                 pickLabel = if (match.homeScore >= 1) "Ev Kalan Sürede Gol (%$homeGoalNextPct)" else "Ev Gol Atar (%$homeScoresPct)",
                 probabilityPct = if (match.homeScore >= 1) homeGoalNextPct else homeScoresPct,
-                confidenceScore = ((if (match.homeScore >= 1) homeGoalNextPct else homeScoresPct) * 0.86 + 6).roundToInt().coerceIn(18, 94),
+                confidenceScore = ((if (match.homeScore >= 1) homeGoalNextPct else homeScoresPct) * 0.86 + 5 + fusionBoost / 2).roundToInt().coerceIn(18, 94),
                 valueNote = String.format(Locale.US, "Ev kalan gol beklentisi λ=%.2f", lambdaH),
             ),
             RankedPrediction(
@@ -188,7 +245,7 @@ object GoalRobot {
                 marketTitle = "${match.awayTeam} Gol Atar",
                 pickLabel = if (match.awayScore >= 1) "Dep Kalan Sürede Gol (%$awayGoalNextPct)" else "Dep Gol Atar (%$awayScoresPct)",
                 probabilityPct = if (match.awayScore >= 1) awayGoalNextPct else awayScoresPct,
-                confidenceScore = ((if (match.awayScore >= 1) awayGoalNextPct else awayScoresPct) * 0.86 + 6).roundToInt().coerceIn(18, 94),
+                confidenceScore = ((if (match.awayScore >= 1) awayGoalNextPct else awayScoresPct) * 0.86 + 5 + fusionBoost / 2).roundToInt().coerceIn(18, 94),
                 valueNote = String.format(Locale.US, "Dep kalan gol beklentisi λ=%.2f", lambdaA),
             ),
             RankedPrediction(
@@ -217,6 +274,8 @@ object GoalRobot {
             lambdaHomeRemaining = lambdaH,
             lambdaAwayRemaining = lambdaA,
             projectedTotalGoals = match.homeScore + match.awayScore + lambdaH + lambdaA,
+            statsProjectedTotalGoals = statsProjectedTotalGoals,
+            statsOver25Pct = statsOver25Pct,
             over25Pct = over25Pct,
             under25Pct = under25Pct,
             bttsYesPct = bttsYesPct,
@@ -229,17 +288,122 @@ object GoalRobot {
         )
     }
 
+    private fun estimateLambdasFromStats(
+        match: MatchRadarEntity,
+        elapsedFraction: Double,
+        remainingFraction: Double,
+    ): Pair<Double, Double> {
+        val paceFactor = if (match.isLive && match.minute > 0) {
+            (remainingFraction / elapsedFraction).coerceIn(0.12, 2.2)
+        } else {
+            1.0
+        }
+
+        fun teamAttackRate(
+            xg: Double?,
+            sot: Int?,
+            shots: Int?,
+            da: Int?,
+            poss: Int?,
+        ): Double {
+            if (xg != null && xg > 0.0) {
+                val baseXgPerMatch = if (match.isLive && match.minute > 0) xg * paceFactor else xg
+                val sotAssist = (sot ?: 0) * 0.08 * paceFactor
+                return (baseXgPerMatch * 0.78 + sotAssist).coerceIn(0.12, 3.20)
+            }
+            val sotTerm = (sot ?: 2) * 0.25
+            val offTargetTerm = ((shots ?: 6) - (sot ?: 2)).coerceAtLeast(0) * 0.055
+            val daTerm = (da ?: 25) * 0.012
+            val possFactor = 0.85 + ((poss ?: 50) / 100.0) * 0.30
+            val rawRate = (sotTerm + offTargetTerm + daTerm) * possFactor
+            return if (match.isLive && match.minute > 0) {
+                (rawRate * paceFactor).coerceIn(0.10, 3.00)
+            } else {
+                rawRate.coerceIn(0.45, 2.75)
+            }
+        }
+
+        val lH = teamAttackRate(
+            xg = match.homeXg,
+            sot = match.homeShotsOnTarget,
+            shots = match.homeShots,
+            da = match.homeDangerousAttacks,
+            poss = match.homePossessionPct,
+        )
+        val lA = teamAttackRate(
+            xg = match.awayXg,
+            sot = match.awayShotsOnTarget,
+            shots = match.awayShots,
+            da = match.awayDangerousAttacks,
+            poss = match.awayPossessionPct,
+        )
+        return lH to lA
+    }
+
+    private fun computeOver25Probability(
+        baseHome: Int,
+        baseAway: Int,
+        lambdaH: Double,
+        lambdaA: Double,
+    ): Double {
+        val hDist = poissonDistribution(lambdaH.coerceIn(0.05, 4.0))
+        val aDist = poissonDistribution(lambdaA.coerceIn(0.05, 4.0))
+        var over25 = 0.0
+        for (i in 0..MAX_POISSON_GOALS) {
+            for (j in 0..MAX_POISSON_GOALS) {
+                if (baseHome + baseAway + i + j >= 3) {
+                    over25 += hDist[i] * aDist[j]
+                }
+            }
+        }
+        return over25
+    }
+
+    private fun solveTeamLambdasFromTotal(
+        match: MatchRadarEntity,
+        targetRemainingTotal: Double,
+        pH: Double,
+        pD: Double,
+        pA: Double,
+    ): Pair<Double, Double> {
+        var bestAlpha = 0.5
+        var bestError = Double.MAX_VALUE
+        for (step in 10..90 step 2) {
+            val alpha = step / 100.0
+            val lH = targetRemainingTotal * alpha
+            val lA = targetRemainingTotal * (1.0 - alpha)
+            val (simH, simD, simA) = simulateOutcomeProbs(match.homeScore, match.awayScore, lH, lA)
+            val err = abs(simH - pH) + abs(simD - pD) + abs(simA - pA)
+            if (err < bestError) {
+                bestError = err
+                bestAlpha = alpha
+            }
+        }
+        return (targetRemainingTotal * bestAlpha) to (targetRemainingTotal * (1.0 - bestAlpha))
+    }
+
     private fun estimateFullMatchTotalLambda(
         over25Odd: Double?,
+        under25Odd: Double?,
         pHome: Double,
         pDraw: Double,
         pAway: Double,
     ): Double {
-        if (over25Odd != null && over25Odd in 1.10..5.00) {
-            val targetOver25Prob = (1.0 / over25Odd) * 0.94
+        val targetOver25Prob: Double? = when {
+            over25Odd != null && under25Odd != null && over25Odd in 1.08..6.0 && under25Odd in 1.08..6.0 -> {
+                val pO = 1.0 / over25Odd
+                val pU = 1.0 / under25Odd
+                pO / (pO + pU)
+            }
+            over25Odd != null && over25Odd in 1.08..6.0 -> (1.0 / over25Odd) * 0.94
+            under25Odd != null && under25Odd in 1.08..6.0 -> 1.0 - ((1.0 / under25Odd) * 0.94)
+            else -> null
+        }
+
+        if (targetOver25Prob != null) {
             var bestLambda = 2.60
             var minDiff = Double.MAX_VALUE
-            for (step in 12..48) {
+            for (step in 10..48) {
                 val cand = step / 10.0
                 val pOver = 1.0 - exp(-cand) * (1.0 + cand + (cand * cand) / 2.0)
                 val diff = abs(pOver - targetOver25Prob)

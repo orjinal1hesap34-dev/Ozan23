@@ -17,13 +17,18 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioManager
 import android.media.ImageReader
+import android.media.ToneGenerator
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -35,17 +40,25 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.MatchRadarRepository
+import com.example.data.local.MatchScanRecordResult
 import com.example.data.local.OranRadarDatabase
-import com.example.engine.MasterAnalyzer
-import com.example.scanner.ScreenScanner
+import com.example.data.local.RadarSettings
+import com.example.data.local.RadarSettingsRepository
+import com.example.engine.FusionAnalyzer
+import com.example.scanner.DetectedScanType
+import com.example.scanner.HybridScreenScanner
+import com.example.scanner.OcrRecognitionHelper
+import com.example.scanner.ScanTargetMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -58,11 +71,19 @@ class FloatingRadarService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var repository: MatchRadarRepository
-    private val screenScanner by lazy { ScreenScanner() }
+    private lateinit var settingsRepository: RadarSettingsRepository
+    private val ocrHelper by lazy { OcrRecognitionHelper() }
+    private val hybridScanner by lazy { HybridScreenScanner(ocrHelper) }
 
-    private var overlayView: View? = null
+    @Volatile
+    private var currentSettings = RadarSettings()
+
+    private var overlayContainer: LinearLayout? = null
+    private var statusDotView: View? = null
     private var hudTextView: TextView? = null
-    private var scanButtonView: TextView? = null
+    private var scanOddsButtonView: TextView? = null
+    private var scanStatsButtonView: TextView? = null
+    private var autoScanButtonView: TextView? = null
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -72,13 +93,22 @@ class FloatingRadarService : Service() {
     private var captureDensity = 320
 
     private var isScanningNow = false
+    private var autoScanJob: Job? = null
+    private var lastAlertSignature: String = ""
+    private var lastAlertTimestampMs: Long = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             mainHandler.post {
                 releaseProjectionResources()
                 _hasProjectionPermission.value = false
-                updateHud("Ekran yakalama durduruldu. Uygulamadan yeniden başlatın.", isAlert = true)
+                if (!RadarAccessibilityService.isConnected.value) {
+                    stopAutoScan()
+                }
+                updateHud(
+                    message = "Ekran yakalama durdu • Accessibility aktifse oto-tarama devam edebilir.",
+                    balloonColorHex = COLOR_AMBER,
+                )
             }
         }
     }
@@ -88,6 +118,18 @@ class FloatingRadarService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val db = OranRadarDatabase.getInstance(applicationContext)
         repository = MatchRadarRepository(db.matchRadarDao())
+        settingsRepository = RadarSettingsRepository(applicationContext)
+
+        serviceScope.launch {
+            settingsRepository.settingsFlow.collect { loaded ->
+                currentSettings = loaded
+                if (!loaded.autoScanEnabled && autoScanJob?.isActive == true) {
+                    stopAutoScan()
+                }
+                refreshAutoScanButtonLabel()
+            }
+        }
+
         resolveDisplayMetrics()
         createNotificationChannel()
     }
@@ -95,8 +137,13 @@ class FloatingRadarService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                stopAutoScan()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_AUTOSCAN -> {
+                toggleAutoScan()
+                return START_STICKY
             }
         }
 
@@ -124,7 +171,7 @@ class FloatingRadarService : Service() {
             setupMediaProjection(resultCode, projectionData)
         }
 
-        if (overlayView == null) {
+        if (overlayContainer == null) {
             showFloatingOverlay()
         }
         _isRunning.value = true
@@ -173,7 +220,8 @@ class FloatingRadarService : Service() {
         imageReader = reader
         virtualDisplay = display
         _hasProjectionPermission.value = true
-        updateHud("5'li Robot Hazır • Maç ekranında 'Tara'ya basın", isAlert = false)
+        val accNote = if (RadarAccessibilityService.isConnected.value) "ACC+OCR" else "OCR"
+        updateHud("Hibrit Oto-Radar Hazır ($accNote)", COLOR_EMERALD)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -188,14 +236,15 @@ class FloatingRadarService : Service() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE131A22"))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#00E676"))
+                setColor(Color.parseColor("#F0111820"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(2), Color.parseColor(COLOR_EMERALD))
             }
             elevation = dp(8).toFloat()
         }
+        overlayContainer = container
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -203,44 +252,86 @@ class FloatingRadarService : Service() {
         }
 
         val statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                marginEnd = dp(6)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00E676"))
+                setColor(Color.parseColor(COLOR_EMERALD))
             }
         }
+        statusDotView = statusDot
 
-        val scanButton = TextView(this).apply {
-            text = getString(R.string.floating_scan_now)
+        val scanOddsButton = TextView(this).apply {
+            text = getString(R.string.floating_scan_odds)
             setTextColor(Color.parseColor("#0A0E12"))
-            textSize = 13f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(9), dp(6), dp(9), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#00E676"))
-                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor(COLOR_EMERALD))
+                cornerRadius = dp(10).toFloat()
             }
-            setOnClickListener { triggerScreenScan() }
+            setOnClickListener { triggerHybridScan(ScanTargetMode.ODDS, isAuto = false) }
         }
-        scanButtonView = scanButton
+        scanOddsButtonView = scanOddsButton
 
-        val openButton = TextView(this).apply {
-            text = getString(R.string.floating_open_app)
-            setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 12f
+        val scanStatsButton = TextView(this).apply {
+            text = getString(R.string.floating_scan_stats)
+            setTextColor(Color.parseColor("#0A0E12"))
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(9), dp(6), dp(9), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(6)
+                marginStart = dp(5)
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(COLOR_CYAN))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { triggerHybridScan(ScanTargetMode.STATS, isAuto = false) }
+        }
+        scanStatsButtonView = scanStatsButton
+
+        val autoScanButton = TextView(this).apply {
+            text = getString(R.string.floating_autoscan_start)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(5)
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = dp(10).toFloat()
+            }
+            visibility = if (currentSettings.autoScanEnabled) View.VISIBLE else View.GONE
+            setOnClickListener { toggleAutoScan() }
+        }
+        autoScanButtonView = autoScanButton
+
+        val openButton = TextView(this).apply {
+            text = getString(R.string.floating_open_app)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(5)
             }
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1A242E"))
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(10).toFloat()
             }
             setOnClickListener {
                 val launchIntent = Intent(this@FloatingRadarService, MainActivity::class.java).apply {
@@ -253,22 +344,27 @@ class FloatingRadarService : Service() {
         val closeButton = TextView(this).apply {
             text = "✕"
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 13f
-            setPadding(dp(10), dp(6), dp(6), dp(6))
-            setOnClickListener { stopSelf() }
+            textSize = 12.5f
+            setPadding(dp(8), dp(6), dp(4), dp(6))
+            setOnClickListener {
+                stopAutoScan()
+                stopSelf()
+            }
         }
 
         topRow.addView(statusDot)
-        topRow.addView(scanButton)
+        topRow.addView(scanOddsButton)
+        topRow.addView(scanStatsButton)
+        topRow.addView(autoScanButton)
         topRow.addView(openButton)
         topRow.addView(closeButton)
 
         val hudLabel = TextView(this).apply {
-            text = "Oran Radar · 5'li Analiz"
+            text = "Manuel Radar · Oran Tara veya İst. Tara'ya basın"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11f
             maxLines = 4
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(5), 0, 0)
         }
         hudTextView = hudLabel
 
@@ -290,8 +386,8 @@ class FloatingRadarService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(24)
-            y = dp(180)
+            x = dp(12)
+            y = dp(170)
         }
 
         var initialX = 0
@@ -328,68 +424,198 @@ class FloatingRadarService : Service() {
         }
 
         windowManager.addView(container, params)
-        overlayView = container
     }
 
-    private fun triggerScreenScan() {
+    private fun toggleAutoScan() {
+        if (autoScanJob?.isActive == true) {
+            stopAutoScan()
+        } else {
+            startAutoScan()
+        }
+    }
+
+    private fun startAutoScan() {
+        if (!currentSettings.autoScanEnabled) {
+            updateHud("Otomatik tarama Ayarlar'dan kapalı. Yalnızca manuel tarama aktif.", COLOR_AMBER)
+            return
+        }
+        if (autoScanJob?.isActive == true) return
+        val hasAcc = RadarAccessibilityService.isConnected.value
+        val hasProj = mediaProjection != null && imageReader != null
+        if (!hasAcc && !hasProj) {
+            updateHud("Oto-Tarama için Accessibility veya Ekran Yakalama izni gerekli.", COLOR_AMBER)
+            return
+        }
+
+        _isAutoScanRunning.value = true
+        refreshAutoScanButtonLabel()
+        updateHud(
+            "Oto-Tarama Aktif (${currentSettings.autoScanIntervalSec}sn aralık)...",
+            COLOR_CYAN,
+        )
+
+        autoScanJob = serviceScope.launch {
+            while (isActive) {
+                triggerHybridScan(ScanTargetMode.AUTO, isAuto = true)
+                val intervalMs = currentSettings.autoScanIntervalSec.coerceIn(5, 30) * 1000L
+                delay(intervalMs)
+            }
+        }
+    }
+
+    private fun stopAutoScan() {
+        autoScanJob?.cancel()
+        autoScanJob = null
+        _isAutoScanRunning.value = false
+        refreshAutoScanButtonLabel()
+        if (_isRunning.value) {
+            updateHud("Oto-Tarama durduruldu · Manuel mod aktif.", COLOR_SLATE)
+        }
+    }
+
+    private fun refreshAutoScanButtonLabel() {
+        val btn = autoScanButtonView ?: return
+        btn.visibility = if (currentSettings.autoScanEnabled) View.VISIBLE else View.GONE
+        val running = autoScanJob?.isActive == true
+        if (running) {
+            btn.text = getString(R.string.floating_autoscan_running, currentSettings.autoScanIntervalSec)
+            btn.setTextColor(Color.parseColor("#0A0E12"))
+            (btn.background as? GradientDrawable)?.setColor(Color.parseColor(COLOR_AMBER))
+        } else {
+            btn.text = getString(R.string.floating_autoscan_start)
+            btn.setTextColor(Color.parseColor("#F1F5F9"))
+            (btn.background as? GradientDrawable)?.setColor(Color.parseColor("#1E293B"))
+        }
+    }
+
+    private fun triggerHybridScan(mode: ScanTargetMode, isAuto: Boolean) {
         if (isScanningNow) return
+        val hasAcc = currentSettings.preferAccessibility && RadarAccessibilityService.isConnected.value
         val reader = imageReader
-        if (mediaProjection == null || reader == null) {
-            updateHud("Ekran yakalama izni gerekli • 'Aç' ile izin verin", isAlert = true)
+        if (!hasAcc && (mediaProjection == null || reader == null)) {
+            if (!isAuto) {
+                updateHud("İzin gerekli • Accessibility açın veya 'Aç' ile yakalama başlatın.", COLOR_AMBER)
+            }
             return
         }
 
         isScanningNow = true
-        scanButtonView?.text = "..."
-        updateHud("Ekran okunuyor ve 5 robot çalışıyor...", isAlert = false)
+        if (!isAuto) {
+            if (mode == ScanTargetMode.STATS) scanStatsButtonView?.text = "..."
+            else scanOddsButtonView?.text = "..."
+            updateHud("Hibrit okuyucu taranıyor...", COLOR_CYAN)
+        }
 
         serviceScope.launch {
             try {
-                overlayView?.visibility = View.INVISIBLE
-                delay(120L)
-
-                val bitmap = withContext(Dispatchers.Default) {
-                    captureLatestBitmap(reader)
-                }
-
-                overlayView?.visibility = View.VISIBLE
-
-                if (bitmap == null) {
-                    updateHud("Kare alınamadı, lütfen tekrar deneyin.", isAlert = true)
-                    return@launch
-                }
-
-                val scanResult = withContext(Dispatchers.Default) {
-                    screenScanner.scanBitmap(bitmap)
-                }
-                bitmap.recycle()
+                val scanResult = hybridScanner.scanHybrid(
+                    mode = mode,
+                    preferAccessibility = currentSettings.preferAccessibility,
+                    ocrBitmapProvider = {
+                        val activeReader = imageReader ?: return@scanHybrid null
+                        if (mediaProjection == null) return@scanHybrid null
+                        withContext(Dispatchers.Main.immediate) {
+                            overlayContainer?.visibility = View.INVISIBLE
+                        }
+                        delay(110L)
+                        val captured = withContext(Dispatchers.Default) {
+                            captureLatestBitmap(activeReader)
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            overlayContainer?.visibility = View.VISIBLE
+                        }
+                        captured
+                    },
+                )
 
                 scanResult.fold(
-                    onSuccess = { parsed ->
+                    onSuccess = { output ->
                         val saved = withContext(Dispatchers.IO) {
-                            repository.recordScannedMatch(parsed)
+                            val srcLabel = output.source.badge
+                            when (output.detectedType) {
+                                DetectedScanType.BOTH -> {
+                                    val oRes = output.oddsData?.let { repository.recordOddsScan(it, srcLabel) }
+                                    val sRes = output.statsData?.let { repository.recordStatsScan(it, srcLabel) }
+                                    sRes ?: oRes
+                                }
+                                DetectedScanType.STATS -> output.statsData?.let {
+                                    repository.recordStatsScan(it, srcLabel)
+                                }
+                                DetectedScanType.ODDS -> output.oddsData?.let {
+                                    repository.recordOddsScan(it, srcLabel)
+                                }
+                            }
                         }
-                        val master = MasterAnalyzer.analyze(saved.match)
-                        val top = master.topFeaturedPick
-                        val dropTag = if (saved.sharpDropTriggered) {
-                            String.format(Locale.US, "\n⚠️ %%%.1f KESKİN ORAN DÜŞÜŞÜ!", saved.maxDropPercent)
-                        } else {
-                            ""
+
+                        if (saved == null) {
+                            if (!isAuto) updateHud("Okunan metin ayrıştırılamadı.", COLOR_AMBER)
+                            return@launch
                         }
-                        val summary = "${saved.match.homeTeam} ${saved.match.homeScore}-${saved.match.awayScore} ${saved.match.awayTeam}\n" +
-                            "Öne Çıkan: ${top.pickLabel} (Güven %${top.confidenceScore})\n" +
-                            "Korner: ${master.corners.overPickLabel} · Taç: ${master.throwIns.pickLabel}$dropTag"
-                        updateHud(summary, isAlert = saved.sharpDropTriggered)
+
+                        val fusion = FusionAnalyzer.analyze(saved.match)
+                        val top = fusion.topFeaturedPick
+                        val isHighSignal = top.confidenceScore >= currentSettings.signalConfidenceThreshold ||
+                            fusion.valueAlerts.isNotEmpty()
+                        val isSharpDrop = saved.sharpDropTriggered || saved.match.hasSharpDropAlert
+
+                        val balloonColor = when {
+                            saved.sharpDropTriggered -> COLOR_CRIMSON
+                            isHighSignal -> COLOR_EMERALD
+                            isAuto -> COLOR_CYAN
+                            else -> COLOR_EMERALD
+                        }
+
+                        val alertLines = mutableListOf<String>()
+                        if (saved.sharpDropTriggered) {
+                            alertLines += String.format(Locale.US, "⚠️ %%%.1f KESKİN DÜŞÜŞ!", saved.maxDropPercent)
+                        }
+                        if (fusion.valueAlerts.isNotEmpty()) {
+                            alertLines += "🔥 ${fusion.valueAlerts.first().title}"
+                        }
+                        if (saved.match.momentumSummary.isNotBlank()) {
+                            alertLines += "⚡ ${saved.match.momentumSummary}"
+                        }
+                        val extra = if (alertLines.isNotEmpty()) "\n${alertLines.joinToString("\n")}" else ""
+
+                        val hudText = "${saved.match.homeTeam} ${saved.match.homeScore}-${saved.match.awayScore} ${saved.match.awayTeam} [${output.source.badge}]\n" +
+                            "Tahmin: ${top.pickLabel} (%${top.confidenceScore})$extra"
+                        updateHud(hudText, balloonColor)
+
+                        if (saved.sharpDropTriggered || (isHighSignal && (fusion.valueAlerts.isNotEmpty() || !isAuto || saved.isFirstScan || isSharpDrop))) {
+                            val sig = "${saved.match.matchKey}_${top.id}_${saved.sharpDropTriggered}_${fusion.valueAlerts.size}"
+                            triggerAlertWithCooldown(sig)
+                        }
                     },
                     onFailure = { error ->
-                        updateHud(error.message ?: "Oran metni okunamadı.", isAlert = true)
+                        if (!isAuto) {
+                            updateHud(error.message ?: "Ekran metni okunamadı.", COLOR_AMBER)
+                        } else {
+                            updateHud("Oto-Tarama (${currentSettings.autoScanIntervalSec}sn) · Maç verisi bekleniyor...", COLOR_CYAN)
+                        }
                     },
                 )
             } finally {
-                overlayView?.visibility = View.VISIBLE
-                scanButtonView?.text = getString(R.string.floating_scan_now)
+                overlayContainer?.visibility = View.VISIBLE
+                scanOddsButtonView?.text = getString(R.string.floating_scan_odds)
+                scanStatsButtonView?.text = getString(R.string.floating_scan_stats)
                 isScanningNow = false
             }
+        }
+    }
+
+    private fun triggerAlertWithCooldown(signature: String) {
+        val now = System.currentTimeMillis()
+        if (signature == lastAlertSignature && now - lastAlertTimestampMs < ALERT_COOLDOWN_MS) {
+            return
+        }
+        lastAlertSignature = signature
+        lastAlertTimestampMs = now
+
+        if (currentSettings.vibrationEnabled) {
+            triggerDeviceVibration(applicationContext)
+        }
+        if (currentSettings.soundEnabled) {
+            triggerNotificationBeep()
         }
     }
 
@@ -415,13 +641,25 @@ class FloatingRadarService : Service() {
         }
     }
 
-    private fun updateHud(message: String, isAlert: Boolean) {
+    private fun updateHud(message: String, balloonColorHex: String) {
         _lastHudMessage.value = message
+        val parsedColor = Color.parseColor(balloonColorHex)
+        val strokePx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            2f,
+            resources.displayMetrics,
+        ).toInt()
+        (overlayContainer?.background as? GradientDrawable)?.setStroke(strokePx, parsedColor)
+        (statusDotView?.background as? GradientDrawable)?.setColor(parsedColor)
         hudTextView?.apply {
             visibility = View.VISIBLE
             text = message
             setTextColor(
-                if (isAlert) Color.parseColor("#FFB300") else Color.parseColor("#E2E8F0"),
+                when (balloonColorHex) {
+                    COLOR_CRIMSON -> Color.parseColor("#FF8FA3")
+                    COLOR_AMBER -> Color.parseColor("#FFB300")
+                    else -> Color.parseColor("#E2E8F0")
+                },
             )
         }
     }
@@ -473,13 +711,15 @@ class FloatingRadarService : Service() {
     }
 
     override fun onDestroy() {
+        stopAutoScan()
         super.onDestroy()
         _isRunning.value = false
         _hasProjectionPermission.value = false
-        overlayView?.let {
+        _isAutoScanRunning.value = false
+        overlayContainer?.let {
             runCatching { windowManager.removeView(it) }
         }
-        overlayView = null
+        overlayContainer = null
         releaseProjectionResources()
         serviceScope.cancel()
     }
@@ -489,14 +729,25 @@ class FloatingRadarService : Service() {
     companion object {
         const val ACTION_START = "com.example.action.START_FLOATING_RADAR"
         const val ACTION_STOP = "com.example.action.STOP_FLOATING_RADAR"
+        const val ACTION_TOGGLE_AUTOSCAN = "com.example.action.TOGGLE_AUTOSCAN"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
         private const val CHANNEL_ID = "oran_radar_floating_channel"
         private const val NOTIFICATION_ID = 2045
+        private const val ALERT_COOLDOWN_MS = 25_000L
+
+        private const val COLOR_EMERALD = "#00E676"
+        private const val COLOR_CYAN = "#00D4FF"
+        private const val COLOR_AMBER = "#FFB300"
+        private const val COLOR_CRIMSON = "#FF4D6D"
+        private const val COLOR_SLATE = "#64748B"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isAutoScanRunning = MutableStateFlow(false)
+        val isAutoScanRunning: StateFlow<Boolean> = _isAutoScanRunning.asStateFlow()
 
         private val _hasProjectionPermission = MutableStateFlow(false)
         val hasProjectionPermission: StateFlow<Boolean> = _hasProjectionPermission.asStateFlow()
@@ -522,6 +773,38 @@ class FloatingRadarService : Service() {
                 action = ACTION_STOP
             }
             context.startService(intent)
+        }
+
+        fun triggerDeviceVibration(context: Context) {
+            runCatching {
+                val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    manager?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(
+                            VibrationEffect.createWaveform(longArrayOf(0, 180, 90, 220), -1),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(250L)
+                    }
+                }
+            }
+        }
+
+        fun triggerNotificationBeep() {
+            runCatching {
+                val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
+                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 240)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    runCatching { toneGen.release() }
+                }, 350L)
+            }
         }
     }
 }

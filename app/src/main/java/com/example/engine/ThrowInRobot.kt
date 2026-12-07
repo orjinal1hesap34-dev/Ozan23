@@ -25,7 +25,16 @@ object ThrowInRobot {
             projected = line + ((oddProb - 0.5) * 6.0)
         }
 
-        // Trailing team wing pressure & tight score increase sideline clearances and throw-ins
+        // Contested possession (~50-50), fouls & high dangerous attack counts raise sideline clearances
+        if (match.hasStatsData) {
+            val possDiff = abs((match.homePossessionPct ?: 50) - (match.awayPossessionPct ?: 50))
+            if (possDiff <= 12) projected += 1.4
+            val totalFouls = (match.homeFouls ?: 0) + (match.awayFouls ?: 0)
+            if (totalFouls >= 16) projected += 1.2
+            val totalDa = (match.homeDangerousAttacks ?: 0) + (match.awayDangerousAttacks ?: 0)
+            if (totalDa >= 60) projected += 1.4
+        }
+
         val scoreDiff = abs(match.homeScore - match.awayScore)
         if (scoreDiff == 1 && match.isLive && match.minute >= 50) projected += 2.2
         if (scoreDiff == 0 && match.isLive && match.minute >= 65) projected += 1.5
@@ -43,8 +52,10 @@ object ThrowInRobot {
             String.format(Locale.US, "%.1f Taç ALT", line)
         }
         val bestPct = maxOf(overPct, underPct)
-        val confidence = (bestPct * 0.80 + 8 + if (match.throwInOverOdd != null) 6 else 0)
-            .roundToInt().coerceIn(20, 89)
+        val confidence = (bestPct * 0.80 + 7 +
+            (if (match.throwInOverOdd != null) 6 else 0) +
+            (if (match.hasStatsData) 3 else 0))
+            .roundToInt().coerceIn(20, 90)
 
         val predictions = listOf(
             RankedPrediction(

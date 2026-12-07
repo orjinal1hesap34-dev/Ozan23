@@ -5,7 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.MatchRadarRepository
 import com.example.data.local.OranRadarDatabase
-import com.example.scanner.ScannedMatchData
+import com.example.scanner.ScannedOddsData
+import com.example.scanner.ScannedStatsData
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,7 +28,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `repository tracks opening odds and triggers 8 percent drop alert`() = runTest {
+    fun `repository merges odds and stats scans and triggers 8 percent drop alert`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OranRadarDatabase::class.java)
             .allowMainThreadQueries()
@@ -35,8 +36,8 @@ class ExampleRobolectricTest {
         try {
             val repo = MatchRadarRepository(db.matchRadarDao())
 
-            val opening = repo.recordScannedMatch(
-                ScannedMatchData(
+            val opening = repo.recordOddsScan(
+                ScannedOddsData(
                     homeTeam = "Galatasaray",
                     awayTeam = "Fenerbahçe",
                     minute = 0,
@@ -50,10 +51,30 @@ class ExampleRobolectricTest {
             )
             assertTrue(opening.isFirstScan)
             assertFalse(opening.sharpDropTriggered)
-            assertEquals(2.00, opening.match.openingHomeOdd, 0.001)
+            assertFalse(opening.mergedBothSources)
+            assertEquals(2.00, opening.match.openingHomeOdd ?: 0.0, 0.001)
 
-            val rescan = repo.recordScannedMatch(
-                ScannedMatchData(
+            val statsScan = repo.recordStatsScan(
+                ScannedStatsData(
+                    homeTeam = "GALATASARAY",
+                    awayTeam = "Fenerbahce",
+                    minute = 52,
+                    homeScore = 1,
+                    awayScore = 0,
+                    isLive = true,
+                    homePossessionPct = 62,
+                    awayPossessionPct = 38,
+                    homeShotsOnTarget = 7,
+                    awayShotsOnTarget = 2,
+                ),
+            )
+            assertTrue(statsScan.mergedBothSources)
+            assertTrue(statsScan.match.hasOddsData)
+            assertTrue(statsScan.match.hasStatsData)
+            assertEquals(62, statsScan.match.homePossessionPct)
+
+            val rescan = repo.recordOddsScan(
+                ScannedOddsData(
                     homeTeam = "GALATASARAY",
                     awayTeam = "Fenerbahce",
                     minute = 62,
@@ -67,9 +88,10 @@ class ExampleRobolectricTest {
             )
             assertFalse(rescan.isFirstScan)
             assertTrue(rescan.sharpDropTriggered)
+            assertTrue(rescan.mergedBothSources)
             assertEquals(10.0, rescan.maxDropPercent, 0.1)
-            assertEquals(2.00, rescan.match.openingHomeOdd, 0.001)
-            assertEquals(1.80, rescan.match.currentHomeOdd, 0.001)
+            assertEquals(2.00, rescan.match.openingHomeOdd ?: 0.0, 0.001)
+            assertEquals(1.80, rescan.match.currentHomeOdd ?: 0.0, 0.001)
             assertTrue(rescan.match.hasSharpDropAlert)
         } finally {
             db.close()

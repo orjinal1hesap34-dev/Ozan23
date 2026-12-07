@@ -9,20 +9,32 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MatchRadarDao {
 
-    @Query("SELECT * FROM match_radars ORDER BY hasSharpDropAlert DESC, lastUpdatedAt DESC")
+    @Query("SELECT * FROM match_radars ORDER BY (hasOddsData AND hasStatsData) DESC, hasSharpDropAlert DESC, lastUpdatedAt DESC")
     fun observeAllMatches(): Flow<List<MatchRadarEntity>>
 
     @Query("SELECT * FROM odds_history ORDER BY recordedAt DESC LIMIT 120")
     fun observeOddsHistory(): Flow<List<OddsHistoryEntity>>
 
+    @Query("SELECT * FROM odds_history WHERE matchKey = :matchKey ORDER BY recordedAt DESC LIMIT :limit")
+    suspend fun getRecentOddsHistoryForMatch(matchKey: String, limit: Int = 5): List<OddsHistoryEntity>
+
+    @Query("SELECT * FROM stats_history WHERE matchKey = :matchKey ORDER BY recordedAt DESC LIMIT :limit")
+    suspend fun getRecentStatsHistoryForMatch(matchKey: String, limit: Int = 5): List<StatsHistoryEntity>
+
     @Query("SELECT * FROM match_radars WHERE matchKey = :matchKey LIMIT 1")
     suspend fun getMatchByKey(matchKey: String): MatchRadarEntity?
+
+    @Query("SELECT * FROM match_radars")
+    suspend fun getAllMatchesOnce(): List<MatchRadarEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMatch(match: MatchRadarEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(history: OddsHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStatsHistory(history: StatsHistoryEntity)
 
     @Query(
         """
@@ -51,4 +63,7 @@ interface MatchRadarDao {
 
     @Query("DELETE FROM odds_history WHERE matchKey = :matchKey")
     suspend fun deleteHistoryForMatch(matchKey: String)
+
+    @Query("DELETE FROM stats_history WHERE matchKey = :matchKey")
+    suspend fun deleteStatsHistoryForMatch(matchKey: String)
 }
