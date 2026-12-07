@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [MatchRadarEntity::class, OddsHistoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class OranRadarDatabase : RoomDatabase() {

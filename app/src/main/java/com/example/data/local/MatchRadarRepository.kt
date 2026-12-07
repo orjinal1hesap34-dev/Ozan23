@@ -45,6 +45,14 @@ class MatchRadarRepository(
                 currentAwayOdd = scanned.awayOdd,
                 openingOver25Odd = scanned.over25Odd,
                 currentOver25Odd = scanned.over25Odd,
+                cornerLine = scanned.cornerLine ?: 9.5,
+                cornerOverOdd = scanned.cornerOverOdd,
+                liveHomeCorners = scanned.liveHomeCorners,
+                liveAwayCorners = scanned.liveAwayCorners,
+                throwInLine = scanned.throwInLine ?: 39.5,
+                throwInOverOdd = scanned.throwInOverOdd,
+                redCardYesOdd = scanned.redCardYesOdd,
+                liveYellowCards = scanned.liveYellowCards,
                 homeDropPercent = 0.0,
                 drawDropPercent = 0.0,
                 awayDropPercent = 0.0,
@@ -116,6 +124,14 @@ class MatchRadarRepository(
             currentAwayOdd = scanned.awayOdd,
             openingOver25Odd = existing.openingOver25Odd ?: scanned.over25Odd,
             currentOver25Odd = scanned.over25Odd ?: existing.currentOver25Odd,
+            cornerLine = scanned.cornerLine ?: existing.cornerLine,
+            cornerOverOdd = scanned.cornerOverOdd ?: existing.cornerOverOdd,
+            liveHomeCorners = scanned.liveHomeCorners ?: existing.liveHomeCorners,
+            liveAwayCorners = scanned.liveAwayCorners ?: existing.liveAwayCorners,
+            throwInLine = scanned.throwInLine ?: existing.throwInLine,
+            throwInOverOdd = scanned.throwInOverOdd ?: existing.throwInOverOdd,
+            redCardYesOdd = scanned.redCardYesOdd ?: existing.redCardYesOdd,
+            liveYellowCards = maxOf(existing.liveYellowCards, scanned.liveYellowCards),
             homeDropPercent = effectiveHomeDrop,
             drawDropPercent = effectiveDrawDrop,
             awayDropPercent = effectiveAwayDrop,
@@ -151,17 +167,23 @@ class MatchRadarRepository(
         )
     }
 
-    suspend fun toggleImpactFlags(
+    suspend fun updateTacticalFlags(
         matchKey: String,
-        homeMissingOrRedCard: Boolean,
-        awayMissingOrRedCard: Boolean,
-        keyInjuryImpact: Boolean,
+        homeRed: Boolean,
+        awayRed: Boolean,
+        homeInjury: Boolean,
+        awayInjury: Boolean,
+        homePressure: Boolean,
+        awayPressure: Boolean,
     ) {
-        dao.updateImpactFlags(
+        dao.updateTacticalFlags(
             matchKey = matchKey,
-            homeRed = homeMissingOrRedCard,
-            awayRed = awayMissingOrRedCard,
-            injury = keyInjuryImpact,
+            homeRed = homeRed,
+            awayRed = awayRed,
+            homeInjury = homeInjury,
+            awayInjury = awayInjury,
+            homePressure = homePressure,
+            awayPressure = awayPressure,
         )
     }
 

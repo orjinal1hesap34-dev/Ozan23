@@ -97,9 +97,7 @@ fun RadarScreen(
     onPickScreenshotScan: () -> Unit,
     onSubmitTextScan: (String) -> Unit,
     onSelectTab: (RadarTab) -> Unit,
-    onToggleHomeRed: (com.example.data.local.MatchRadarEntity) -> Unit,
-    onToggleAwayRed: (com.example.data.local.MatchRadarEntity) -> Unit,
-    onToggleInjury: (com.example.data.local.MatchRadarEntity) -> Unit,
+    onToggleFlag: (com.example.data.local.MatchRadarEntity, TacticalFlagType) -> Unit,
     onDeleteMatch: (String) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
@@ -231,9 +229,7 @@ fun RadarScreen(
                             ) { item ->
                                 MatchRadarCard(
                                     item = item,
-                                    onToggleHomeRed = { onToggleHomeRed(item.entity) },
-                                    onToggleAwayRed = { onToggleAwayRed(item.entity) },
-                                    onToggleInjury = { onToggleInjury(item.entity) },
+                                    onToggleFlag = { flag -> onToggleFlag(item.entity, flag) },
                                     onDelete = { onDeleteMatch(item.entity.matchKey) },
                                 )
                             }

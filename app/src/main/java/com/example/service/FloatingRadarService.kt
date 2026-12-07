@@ -36,7 +36,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.MatchRadarRepository
 import com.example.data.local.OranRadarDatabase
-import com.example.engine.PredictionEngine
+import com.example.engine.MasterAnalyzer
 import com.example.scanner.ScreenScanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +58,7 @@ class FloatingRadarService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var repository: MatchRadarRepository
-    private val screenScanner = ScreenScanner()
+    private val screenScanner by lazy { ScreenScanner() }
 
     private var overlayView: View? = null
     private var hudTextView: TextView? = null
@@ -173,7 +173,7 @@ class FloatingRadarService : Service() {
         imageReader = reader
         virtualDisplay = display
         _hasProjectionPermission.value = true
-        updateHud("Radar hazır • Canlı maç ekranında 'Tara'ya basın", isAlert = false)
+        updateHud("5'li Robot Hazır • Maç ekranında 'Tara'ya basın", isAlert = false)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -264,10 +264,10 @@ class FloatingRadarService : Service() {
         topRow.addView(closeButton)
 
         val hudLabel = TextView(this).apply {
-            text = "Oran Radar Hazır"
+            text = "Oran Radar · 5'li Analiz"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11f
-            maxLines = 3
+            maxLines = 4
             setPadding(0, dp(6), 0, 0)
         }
         hudTextView = hudLabel
@@ -341,7 +341,7 @@ class FloatingRadarService : Service() {
 
         isScanningNow = true
         scanButtonView?.text = "..."
-        updateHud("Ekran taranıyor...", isAlert = false)
+        updateHud("Ekran okunuyor ve 5 robot çalışıyor...", isAlert = false)
 
         serviceScope.launch {
             try {
@@ -369,14 +369,16 @@ class FloatingRadarService : Service() {
                         val saved = withContext(Dispatchers.IO) {
                             repository.recordScannedMatch(parsed)
                         }
-                        val prediction = PredictionEngine.analyze(saved.match)
+                        val master = MasterAnalyzer.analyze(saved.match)
+                        val top = master.topFeaturedPick
                         val dropTag = if (saved.sharpDropTriggered) {
-                            String.format(Locale.US, " • ⚠️ %%%.1f DÜŞÜŞ!", saved.maxDropPercent)
+                            String.format(Locale.US, "\n⚠️ %%%.1f KESKİN ORAN DÜŞÜŞÜ!", saved.maxDropPercent)
                         } else {
                             ""
                         }
                         val summary = "${saved.match.homeTeam} ${saved.match.homeScore}-${saved.match.awayScore} ${saved.match.awayTeam}\n" +
-                            "${prediction.overUnder25Label} (%${prediction.over25Pct}) • ${prediction.bttsLabel} • Güven %${prediction.confidenceScore}$dropTag"
+                            "Öne Çıkan: ${top.pickLabel} (Güven %${top.confidenceScore})\n" +
+                            "Korner: ${master.corners.overPickLabel} · Taç: ${master.throwIns.pickLabel}$dropTag"
                         updateHud(summary, isAlert = saved.sharpDropTriggered)
                     },
                     onFailure = { error ->

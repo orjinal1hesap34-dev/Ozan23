@@ -2,8 +2,8 @@ package com.example.scanner
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import com.google.mlkit.vision.common.InputImage
@@ -26,6 +26,14 @@ data class ScannedMatchData(
     val drawOdd: Double,
     val awayOdd: Double,
     val over25Odd: Double? = null,
+    val cornerLine: Double? = null,
+    val cornerOverOdd: Double? = null,
+    val liveHomeCorners: Int? = null,
+    val liveAwayCorners: Int? = null,
+    val throwInLine: Double? = null,
+    val throwInOverOdd: Double? = null,
+    val redCardYesOdd: Double? = null,
+    val liveYellowCards: Int = 0,
     val rawSnippet: String = "",
 )
 
@@ -41,7 +49,7 @@ class ScreenScanner {
         val orderedText = extractOrderedText(visionText)
         parseScreenText(orderedText)
             ?: throw IllegalStateException(
-                "Ekranda okunabilir maç ve oran formatı bulunamadı. Takım adları ve 3 oran (1-X-2) görünür olmalıdır.",
+                "Ekranda okunabilir maç ve oran formatı bulunamadı. Takım adları ve 1-X-2 oranları görünür olmalıdır.",
             )
     }
 
@@ -94,29 +102,44 @@ class ScreenScanner {
     }
 
     companion object {
+        // Pure ASCII, flag-free regexes for 100% compatibility with Android ICU PatternNative
         private val MINUTE_REGEX = Regex(
-            pattern = """(?i)(?:dk\.?\s*(\d{1,3}(?:\+\d{1,2})?)|(\d{1,3})(?:\+\d{1,2})?\s*['’′]|(\d{1,3})\s*\.?\s*dk)""",
+            """(?:dk\.?\s*(\d{1,3}(?:\+\d{1,2})?)|(\d{1,3})(?:\+\d{1,2})?\s*[']|(\d{1,3})\s*\.?\s*dk)""",
         )
-        private val HALFTIME_REGEX = Regex("""(?i)\b(?:İY|IY|HT|DEVRE\s*ARASI)\b""")
-        private val SCORE_REGEX = Regex("""(?<!\d[.,])\b([0-9]|1[0-5])\s*[-:]\s*([0-9]|1[0-5])\b(?![.,]\d)""")
-        private val VS_TEAMS_REGEX = Regex(
-            """([A-Za-zÇĞİÖŞÜçğıöşü0-9.\s]{2,26}?)\s+(?:vs\.?|v\.?|-|–)\s+([A-Za-zÇĞİÖŞÜçğıöşü0-9.\s]{2,26})""",
-            RegexOption.IGNORE_CASE,
-        )
+        private val HALFTIME_REGEX = Regex("""\b(?:iy|ht|devre\s*arasi)\b""")
+        private val SCORE_REGEX = Regex("""\b([0-9]|1[0-5])\s*(?:-|:)\s*([0-9]|1[0-5])\b""")
+        private val CLOCK_TIME_REGEX = Regex("""\b(?:1\d|2[0-3]):[0-5]\d\b""")
         private val LABELED_1X2_REGEX = Regex(
-            """(?i)(?:MS\s*1|1)\s*[:=]?\s*(\d{1,2}[.,]\d{2}).*?(?:MS\s*0|MS\s*X|0|X)\s*[:=]?\s*(\d{1,2}[.,]\d{2}).*?(?:MS\s*2|2)\s*[:=]?\s*(\d{1,2}[.,]\d{2})""",
+            """(?:ms\s*1|1)\s*(?:=|:)?\s*(\d{1,2}\.\d{2}).*?(?:ms\s*0|ms\s*x|0|x)\s*(?:=|:)?\s*(\d{1,2}\.\d{2}).*?(?:ms\s*2|2)\s*(?:=|:)?\s*(\d{1,2}\.\d{2})""",
         )
         private val OVER_25_REGEX = Regex(
-            """(?i)(?:2[.,]5\s*(?:ÜST|UST|OVER)|(?:ÜST|UST|OVER)\s*2[.,]5)\s*[:=]?\s*(\d{1,2}[.,]\d{2})""",
+            """(?:2\.5\s*(?:ust|over)|(?:ust|over)\s*2\.5)\s*(?:=|:)?\s*(\d{1,2}\.\d{2})""",
         )
-        private val DECIMAL_ODD_REGEX = Regex("""\b(\d{1,2}[.,]\d{2})\b""")
+        private val CORNER_LINE_ODD_REGEX = Regex(
+            """korner\s*(?:toplam)?\s*(\d{1,2}\.5)?\s*(?:ust|over)?\s*(?:=|:)?\s*(\d{1,2}\.\d{2})""",
+        )
+        private val LIVE_CORNERS_REGEX = Regex(
+            """korner(?:ler)?\s*(?:=|:)?\s*(\d{1,2})\s*(?:-|:)\s*(\d{1,2})""",
+        )
+        private val THROWIN_LINE_ODD_REGEX = Regex(
+            """tac\s*(?:toplam)?\s*(\d{2}\.5)?\s*(?:ust|over)?\s*(?:=|:)?\s*(\d{1,2}\.\d{2})""",
+        )
+        private val RED_CARD_ODD_REGEX = Regex(
+            """kirmizi\s*kart\s*(?:var|olur)?\s*(?:=|:)?\s*(\d{1,2}\.\d{2})""",
+        )
+        private val YELLOW_CARDS_REGEX = Regex(
+            """sari\s*kart\s*(?:=|:)?\s*(\d{1,2})(?:\s*(?:-|:)\s*(\d{1,2}))?""",
+        )
+        private val DECIMAL_ODD_REGEX = Regex("""\b(\d{1,2}\.\d{2})\b""")
+        private val DECIMAL_COMMA_REGEX = Regex("""(\d),(\d)""")
+        private val TEAM_SEPARATOR_REGEX = Regex("""\s+(?:vs\.?|v\.?|-)\s+""")
 
         private val NOISE_WORDS = setOf(
-            "canli", "canlı", "iddaa", "nesine", "misli", "bilyoner", "tuttur",
-            "mac", "maç", "oran", "oranlar", "ms", "ms1", "ms0", "ms2", "iy",
-            "alt", "ust", "üst", "kg", "var", "yok", "bahis", "kupon", "favori",
-            "istatistik", "canli skor", "canlı skor", "futbol", "super lig", "süper lig",
-            "1x2", "handikap", "korner", "gol",
+            "canli", "iddaa", "nesine", "misli", "bilyoner", "tuttur",
+            "mac", "oran", "oranlar", "ms", "ms1", "ms0", "ms2", "iy",
+            "alt", "ust", "kg", "var", "yok", "bahis", "kupon", "favori",
+            "istatistik", "canli skor", "futbol", "super lig",
+            "1x2", "handikap", "korner", "gol", "tac", "kart", "kirmizi kart", "sari kart",
         )
 
         fun parseScreenText(rawText: String): ScannedMatchData? {
@@ -129,18 +152,53 @@ class ScreenScanner {
 
             if (cleanedText.isBlank()) return null
 
-            val minute = extractMinute(cleanedText)
-            val scorePair = extractScore(cleanedText)
-            val isLive = minute > 0 || HALFTIME_REGEX.containsMatchIn(cleanedText) || scorePair != null
+            val normalized = foldForKeywords(cleanedText)
 
-            val over25Odd = OVER_25_REGEX.find(cleanedText)
+            val minute = extractMinute(normalized)
+            val scorePair = extractScore(normalized)
+            val isLive = minute > 0 || HALFTIME_REGEX.containsMatchIn(normalized) || scorePair != null
+
+            val over25Odd = OVER_25_REGEX.find(normalized)
                 ?.groupValues
                 ?.getOrNull(1)
-                ?.replace(',', '.')
                 ?.toDoubleOrNull()
                 ?.takeIf { it in 1.05..20.0 }
 
-            val oddsTriple = extractThreeWayOdds(cleanedText) ?: return null
+            val cornerMatch = CORNER_LINE_ODD_REGEX.find(normalized)
+            val cornerLine = cornerMatch?.groupValues?.getOrNull(1)
+                ?.takeIf { it.isNotBlank() }
+                ?.toDoubleOrNull()
+            val cornerOverOdd = cornerMatch?.groupValues?.getOrNull(2)
+                ?.toDoubleOrNull()
+                ?.takeIf { it in 1.10..15.0 }
+
+            val liveCorners = LIVE_CORNERS_REGEX.find(normalized)?.let {
+                val h = it.groupValues[1].toIntOrNull()
+                val a = it.groupValues[2].toIntOrNull()
+                if (h != null && a != null) h to a else null
+            }
+
+            val throwInMatch = THROWIN_LINE_ODD_REGEX.find(normalized)
+            val throwInLine = throwInMatch?.groupValues?.getOrNull(1)
+                ?.takeIf { it.isNotBlank() }
+                ?.toDoubleOrNull()
+            val throwInOverOdd = throwInMatch?.groupValues?.getOrNull(2)
+                ?.toDoubleOrNull()
+                ?.takeIf { it in 1.10..15.0 }
+
+            val redCardOdd = RED_CARD_ODD_REGEX.find(normalized)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toDoubleOrNull()
+                ?.takeIf { it in 1.20..25.0 }
+
+            val yellowCards = YELLOW_CARDS_REGEX.find(normalized)?.let {
+                val y1 = it.groupValues[1].toIntOrNull() ?: 0
+                val y2 = it.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+                y1 + y2
+            } ?: 0
+
+            val oddsTriple = extractThreeWayOdds(normalized) ?: return null
             val teams = extractTeamPair(cleanedText) ?: ("Ev Sahibi" to "Deplasman")
 
             return ScannedMatchData(
@@ -154,55 +212,86 @@ class ScreenScanner {
                 drawOdd = oddsTriple.second,
                 awayOdd = oddsTriple.third,
                 over25Odd = over25Odd,
-                rawSnippet = cleanedText.take(220),
+                cornerLine = cornerLine,
+                cornerOverOdd = cornerOverOdd,
+                liveHomeCorners = liveCorners?.first,
+                liveAwayCorners = liveCorners?.second,
+                throwInLine = throwInLine,
+                throwInOverOdd = throwInOverOdd,
+                redCardYesOdd = redCardOdd,
+                liveYellowCards = yellowCards,
+                rawSnippet = cleanedText.take(260),
             )
         }
 
-        private fun extractMinute(text: String): Int {
-            val match = MINUTE_REGEX.find(text)
+        private fun foldForKeywords(input: String): String {
+            val sb = StringBuilder(input.length)
+            for (ch in input) {
+                sb.append(
+                    when (ch) {
+                        'ç', 'Ç' -> 'c'
+                        'ğ', 'Ğ' -> 'g'
+                        'ı', 'İ', 'I' -> 'i'
+                        'ö', 'Ö' -> 'o'
+                        'ş', 'Ş' -> 's'
+                        'ü', 'Ü' -> 'u'
+                        '’', '′' -> '\''
+                        '–', '—' -> '-'
+                        else -> ch.lowercaseChar()
+                    },
+                )
+            }
+            return DECIMAL_COMMA_REGEX.replace(sb.toString(), "$1.$2")
+        }
+
+        private fun extractMinute(normalizedText: String): Int {
+            val match = MINUTE_REGEX.find(normalizedText)
             if (match != null) {
                 val candidate = match.groupValues.drop(1).firstOrNull { it.isNotBlank() }
                 val min = candidate?.substringBefore('+')?.toIntOrNull()
                 if (min != null && min in 1..130) return min
             }
-            if (HALFTIME_REGEX.containsMatchIn(text)) return 45
+            if (HALFTIME_REGEX.containsMatchIn(normalizedText)) return 45
             return 0
         }
 
-        private fun extractScore(text: String): Pair<Int, Int>? {
-            val lines = text.lines()
-            for (line in lines) {
-                // Skip kickoff times like 20:45 or 19:00
-                if (Regex("""\b(?:1\d|2[0-3]):[0-5]\d\b""").containsMatchIn(line)) continue
-                val match = SCORE_REGEX.find(line) ?: continue
-                val h = match.groupValues[1].toIntOrNull() ?: continue
-                val a = match.groupValues[2].toIntOrNull() ?: continue
-                if (h in 0..15 && a in 0..15) {
-                    return h to a
+        private fun extractScore(normalizedText: String): Pair<Int, Int>? {
+            for (line in normalizedText.lines()) {
+                if (line.contains("korner") || line.contains("tac") || line.contains("kart")) continue
+                if (CLOCK_TIME_REGEX.containsMatchIn(line)) continue
+                for (match in SCORE_REGEX.findAll(line)) {
+                    val start = match.range.first
+                    val end = match.range.last
+                    val prevChar = line.getOrNull(start - 1)
+                    val nextChar = line.getOrNull(end + 1)
+                    if (prevChar == '.' || nextChar == '.') continue
+                    val h = match.groupValues[1].toIntOrNull() ?: continue
+                    val a = match.groupValues[2].toIntOrNull() ?: continue
+                    if (h in 0..15 && a in 0..15) {
+                        return h to a
+                    }
                 }
             }
             return null
         }
 
-        private fun extractThreeWayOdds(text: String): Triple<Double, Double, Double>? {
-            val singleLine = text.replace('\n', ' ')
+        private fun extractThreeWayOdds(normalizedText: String): Triple<Double, Double, Double>? {
+            val singleLine = normalizedText.replace('\n', ' ')
             LABELED_1X2_REGEX.find(singleLine)?.let { match ->
-                val o1 = match.groupValues[1].replace(',', '.').toDoubleOrNull()
-                val oX = match.groupValues[2].replace(',', '.').toDoubleOrNull()
-                val o2 = match.groupValues[3].replace(',', '.').toDoubleOrNull()
+                val o1 = match.groupValues[1].toDoubleOrNull()
+                val oX = match.groupValues[2].toDoubleOrNull()
+                val o2 = match.groupValues[3].toDoubleOrNull()
                 if (isValidOdd(o1) && isValidOdd(oX) && isValidOdd(o2)) {
                     return Triple(o1!!, oX!!, o2!!)
                 }
             }
 
-            // Look for 3 decimal odds in sequence while ignoring "2.5" line markers
             val validOdds = DECIMAL_ODD_REGEX.findAll(singleLine)
-                .mapNotNull { it.groupValues[1].replace(',', '.').toDoubleOrNull() }
-                .filter { isValidOdd(it) && it != 2.50 && it != 1.50 && it != 3.50 }
+                .mapNotNull { it.groupValues[1].toDoubleOrNull() }
+                .filter { isValidOdd(it) && it != 2.50 && it != 1.50 && it != 3.50 && it != 9.50 }
                 .toList()
 
             if (validOdds.size >= 3) {
-                // Verify reasonable overround for 1X2 (sum of 1/o roughly 0.90..1.35)
                 for (i in 0..validOdds.size - 3) {
                     val o1 = validOdds[i]
                     val oX = validOdds[i + 1]
@@ -219,23 +308,28 @@ class ScreenScanner {
 
         private fun isValidOdd(odd: Double?): Boolean = odd != null && odd in 1.02..45.0
 
-        private fun extractTeamPair(text: String): Pair<String, String>? {
-            for (line in text.lines()) {
-                val cleanedLine = line
-                    .replace(SCORE_REGEX, " - ")
-                    .replace(MINUTE_REGEX, " ")
-                    .trim()
-                val vsMatch = VS_TEAMS_REGEX.find(cleanedLine)
-                if (vsMatch != null) {
-                    val t1 = sanitizeTeamName(vsMatch.groupValues[1])
-                    val t2 = sanitizeTeamName(vsMatch.groupValues[2])
-                    if (isPlausibleTeam(t1) && isPlausibleTeam(t2)) {
-                        return t1 to t2
+        private fun extractTeamPair(originalText: String): Pair<String, String>? {
+            for (line in originalText.lines()) {
+                val lowerLine = foldForKeywords(line)
+                if (lowerLine.contains("korner") || lowerLine.contains("tac") || lowerLine.contains("kart")) {
+                    continue
+                }
+                val cleanedLine = foldSpacesAndScores(line)
+                val sepMatch = TEAM_SEPARATOR_REGEX.find(cleanedLine.lowercase(Locale.US))
+                if (sepMatch != null) {
+                    val left = sanitizeTeamName(cleanedLine.substring(0, sepMatch.range.first))
+                    val right = sanitizeTeamName(cleanedLine.substring(sepMatch.range.last + 1))
+                    if (isPlausibleTeam(left) && isPlausibleTeam(right)) {
+                        return left to right
                     }
                 }
             }
 
-            val candidates = text.lines()
+            val candidates = originalText.lines()
+                .filterNot {
+                    val f = foldForKeywords(it)
+                    f.contains("korner") || f.contains("tac") || f.contains("kart")
+                }
                 .map { sanitizeTeamName(it) }
                 .filter { isPlausibleTeam(it) }
                 .distinct()
@@ -246,20 +340,29 @@ class ScreenScanner {
             return null
         }
 
+        private fun foldSpacesAndScores(line: String): String {
+            var s = line.replace('–', '-').replace('—', '-')
+            s = SCORE_REGEX.replace(s, " - ")
+            return s.trim()
+        }
+
         private fun sanitizeTeamName(raw: String): String {
-            return raw
-                .replace(DECIMAL_ODD_REGEX, " ")
-                .replace(MINUTE_REGEX, " ")
-                .replace(Regex("""\b\d+\b"""), " ")
-                .replace(Regex("""[^\p{L}\s.]"""), " ")
-                .replace(Regex("""\s+"""), " ")
+            val withoutOdds = DECIMAL_ODD_REGEX.replace(DECIMAL_COMMA_REGEX.replace(raw, "$1.$2"), " ")
+            val sb = StringBuilder(withoutOdds.length)
+            for (ch in withoutOdds) {
+                sb.append(if (ch.isLetter() || ch == '.' || ch.isWhitespace()) ch else ' ')
+            }
+            return sb.toString()
                 .trim()
+                .split(Regex("""\s+"""))
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
         }
 
         private fun isPlausibleTeam(candidate: String): Boolean {
             if (candidate.length !in 3..28) return false
-            val lower = candidate.lowercase(Locale.forLanguageTag("tr-TR"))
-            if (lower in NOISE_WORDS) return false
+            val folded = foldForKeywords(candidate)
+            if (folded in NOISE_WORDS) return false
             return candidate.any { it.isLetter() }
         }
     }

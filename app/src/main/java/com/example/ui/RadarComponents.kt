@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +19,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.PersonOff
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Card
@@ -40,22 +43,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.MatchRadarEntity
 import com.example.data.local.OddsHistoryEntity
+import com.example.engine.RankedPrediction
+import com.example.engine.RobotCategory
 import com.example.ui.theme.AmberDim
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.CrimsonAlert
@@ -74,20 +81,29 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class CardMarketFilter(val label: String, val category: RobotCategory?) {
+    ALL("Tümü", null),
+    MS("MS 1/X/2", RobotCategory.MATCH_RESULT),
+    GOALS("Gol & 3+", RobotCategory.GOALS),
+    CORNER("Korner", RobotCategory.CORNER),
+    THROWIN("Taç", RobotCategory.THROW_IN),
+    CARD("Kırmızı Kart", RobotCategory.CARD),
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MatchRadarCard(
     item: MatchRadarUiItem,
-    onToggleHomeRed: () -> Unit,
-    onToggleAwayRed: () -> Unit,
-    onToggleInjury: () -> Unit,
+    onToggleFlag: (TacticalFlagType) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val entity = item.entity
-    val pred = item.prediction
+    val analysis = item.analysis
+    var activeFilter by remember(entity.matchKey) { mutableStateOf(CardMarketFilter.ALL) }
+
     val borderColor by animateColorAsState(
-        targetValue = if (entity.hasSharpDropAlert) CrimsonAlert.copy(alpha = 0.7f) else BorderSlate,
+        targetValue = if (entity.hasSharpDropAlert) CrimsonAlert.copy(alpha = 0.75f) else BorderSlate,
         animationSpec = spring(),
         label = "card_border",
     )
@@ -101,7 +117,7 @@ fun MatchRadarCard(
         border = BorderStroke(1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Top Status Row: Live Minute / Pre-match + Sharp Drop Alert + Delete
+            // Header row: Live/Pre-match + %8+ sharp drop alert + delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -141,7 +157,7 @@ fun MatchRadarCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Matchup Header & Score
+            // Team names & Score
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -180,9 +196,9 @@ fun MatchRadarCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // 1X2 Odds Comparison Strip (Opening vs Current + Drop %)
+            // Opening vs Current 1X2 Odds + Margin-removed true %
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -192,15 +208,15 @@ fun MatchRadarCard(
                     openingOdd = entity.openingHomeOdd,
                     currentOdd = entity.currentHomeOdd,
                     dropPct = entity.homeDropPercent,
-                    impliedPct = pred.impliedHomePct,
+                    truePct = analysis.matchResult.trueHomePct,
                     modifier = Modifier.weight(1f),
                 )
                 OddTile(
-                    label = "MS 0",
+                    label = "MS X",
                     openingOdd = entity.openingDrawOdd,
                     currentOdd = entity.currentDrawOdd,
                     dropPct = entity.drawDropPercent,
-                    impliedPct = pred.impliedDrawPct,
+                    truePct = analysis.matchResult.trueDrawPct,
                     modifier = Modifier.weight(1f),
                 )
                 OddTile(
@@ -208,111 +224,157 @@ fun MatchRadarCard(
                     openingOdd = entity.openingAwayOdd,
                     currentOdd = entity.currentAwayOdd,
                     dropPct = entity.awayDropPercent,
-                    impliedPct = pred.impliedAwayPct,
+                    truePct = analysis.matchResult.trueAwayPct,
                     modifier = Modifier.weight(1f),
                 )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // One-Tap Tactical Impacts (Red Card / Missing / Key Injury)
+            // TOP FEATURED PICK ("En Yüksek Güvenli Öneri")
+            TopFeaturedPickBanner(topPick = analysis.topFeaturedPick)
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // One-tap Tactical Selectors: Sakatlık / Kırmızı Kart / Baskı-Atak
             Text(
-                text = stringResource(R.string.impact_toggles_label),
+                text = stringResource(R.string.tactical_selectors_label),
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
             )
             Spacer(modifier = Modifier.height(6.dp))
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ImpactChip(
-                    selected = entity.homeMissingOrRedCard,
-                    label = stringResource(R.string.impact_home_missing),
-                    icon = Icons.Rounded.PersonOff,
-                    activeColor = CrimsonAlert,
-                    activeContainer = CrimsonDim,
-                    onClick = onToggleHomeRed,
-                    testTag = "toggle_home_red_${entity.matchKey}",
-                )
-                ImpactChip(
-                    selected = entity.awayMissingOrRedCard,
-                    label = stringResource(R.string.impact_away_missing),
-                    icon = Icons.Rounded.PersonOff,
-                    activeColor = CrimsonAlert,
-                    activeContainer = CrimsonDim,
-                    onClick = onToggleAwayRed,
-                    testTag = "toggle_away_red_${entity.matchKey}",
-                )
-                ImpactChip(
-                    selected = entity.keyInjuryImpact,
-                    label = stringResource(R.string.impact_injury),
+                TacticalChip(
+                    selected = entity.homeInjuryImpact,
+                    label = stringResource(R.string.flag_home_injury),
                     icon = Icons.Rounded.LocalHospital,
                     activeColor = SignalAmber,
                     activeContainer = AmberDim,
-                    onClick = onToggleInjury,
-                    testTag = "toggle_injury_${entity.matchKey}",
+                    onClick = { onToggleFlag(TacticalFlagType.HOME_INJURY) },
+                    testTag = "flag_home_injury_${entity.matchKey}",
+                )
+                TacticalChip(
+                    selected = entity.awayInjuryImpact,
+                    label = stringResource(R.string.flag_away_injury),
+                    icon = Icons.Rounded.LocalHospital,
+                    activeColor = SignalAmber,
+                    activeContainer = AmberDim,
+                    onClick = { onToggleFlag(TacticalFlagType.AWAY_INJURY) },
+                    testTag = "flag_away_injury_${entity.matchKey}",
+                )
+                TacticalChip(
+                    selected = entity.homeMissingOrRedCard,
+                    label = stringResource(R.string.flag_home_red),
+                    icon = Icons.Rounded.PersonOff,
+                    activeColor = CrimsonAlert,
+                    activeContainer = CrimsonDim,
+                    onClick = { onToggleFlag(TacticalFlagType.HOME_RED) },
+                    testTag = "flag_home_red_${entity.matchKey}",
+                )
+                TacticalChip(
+                    selected = entity.awayMissingOrRedCard,
+                    label = stringResource(R.string.flag_away_red),
+                    icon = Icons.Rounded.PersonOff,
+                    activeColor = CrimsonAlert,
+                    activeContainer = CrimsonDim,
+                    onClick = { onToggleFlag(TacticalFlagType.AWAY_RED) },
+                    testTag = "flag_away_red_${entity.matchKey}",
+                )
+                TacticalChip(
+                    selected = entity.homePressureAttack,
+                    label = stringResource(R.string.flag_home_pressure),
+                    icon = Icons.Rounded.Speed,
+                    activeColor = ElectricEmerald,
+                    activeContainer = EmeraldDim,
+                    onClick = { onToggleFlag(TacticalFlagType.HOME_PRESSURE) },
+                    testTag = "flag_home_pressure_${entity.matchKey}",
+                )
+                TacticalChip(
+                    selected = entity.awayPressureAttack,
+                    label = stringResource(R.string.flag_away_pressure),
+                    icon = Icons.Rounded.Speed,
+                    activeColor = CyanTelemetry,
+                    activeContainer = CyanDim,
+                    onClick = { onToggleFlag(TacticalFlagType.AWAY_PRESSURE) },
+                    testTag = "flag_away_pressure_${entity.matchKey}",
                 )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(color = BorderSlate)
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Poisson Engine Predictions + Confidence Gauge
+            // Robot Category Filter Strip inside the match card
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ConfidenceGauge(
-                    score = pred.confidenceScore,
-                    modifier = Modifier.size(76.dp),
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PredictionRow(
-                        label = stringResource(R.string.who_scores_label),
-                        value = pred.whoScoresLabel,
-                        accentColor = ElectricEmerald,
-                    )
-                    PredictionRow(
-                        label = stringResource(R.string.over_under_label),
-                        value = "${pred.overUnder25Label} (%${pred.over25Pct})",
-                        accentColor = CyanTelemetry,
-                    )
-                    PredictionRow(
-                        label = stringResource(R.string.btts_label),
-                        value = "${pred.bttsLabel} (%${pred.bttsYesPct})",
-                        accentColor = SignalAmber,
-                    )
-                    PredictionRow(
-                        label = stringResource(R.string.expected_goals_label),
-                        value = String.format(
-                            Locale.US,
-                            "%.2f - %.2f (Top: %.2f)",
-                            pred.expectedRemainingHomeGoals,
-                            pred.expectedRemainingAwayGoals,
-                            pred.projectedTotalGoals,
+                CardMarketFilter.entries.forEach { filter ->
+                    val selected = activeFilter == filter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { activeFilter = filter },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("filter_${filter.name.lowercase()}_${entity.matchKey}"),
+                        label = {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = ElevatedSlate,
+                            labelColor = TextSecondary,
+                            selectedContainerColor = EmeraldDim,
+                            selectedLabelColor = ElectricEmerald,
                         ),
-                        accentColor = TextPrimary,
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = BorderSlate,
+                            selectedBorderColor = ElectricEmerald,
+                        ),
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Next Goal Distribution Bar
-            NextGoalDistributionBar(
-                homePct = pred.nextGoalHomePct,
-                awayPct = pred.nextGoalAwayPct,
-                noGoalPct = pred.noMoreGoalsPct,
-            )
+            // Key Metrics Panel based on selected robot category
+            if (activeFilter == CardMarketFilter.GOALS || activeFilter == CardMarketFilter.ALL) {
+                IndividualThreePlusGoalsStrip(
+                    homeTeam = entity.homeTeam,
+                    awayTeam = entity.awayTeam,
+                    homeThreePlusPct = analysis.goals.homeThreePlusPct,
+                    awayThreePlusPct = analysis.goals.awayThreePlusPct,
+                    lambdaH = analysis.goals.lambdaHomeRemaining,
+                    lambdaA = analysis.goals.lambdaAwayRemaining,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            // Ranked Robot Predictions List
+            val filteredPredictions = if (activeFilter.category == null) {
+                analysis.allRankedPredictions
+            } else {
+                analysis.allRankedPredictions.filter { it.category == activeFilter.category }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                filteredPredictions.forEach { prediction ->
+                    RankedPredictionRow(prediction = prediction)
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // Tactical Summary Footer
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = ElevatedSlate.copy(alpha = 0.7f),
@@ -331,7 +393,7 @@ fun MatchRadarCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = pred.tacticalSummary,
+                        text = analysis.tacticalSummary,
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -342,11 +404,188 @@ fun MatchRadarCard(
 }
 
 @Composable
+private fun TopFeaturedPickBanner(topPick: RankedPrediction) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("top_featured_pick_${topPick.id}"),
+        shape = MaterialTheme.shapes.medium,
+        color = EmeraldDim.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, ElectricEmerald),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ConfidenceGauge(
+                score = topPick.confidenceScore,
+                modifier = Modifier.size(68.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = ElectricEmerald,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.top_pick_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricEmerald,
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = topPick.pickLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "${topPick.robotName} · Olasılık %${topPick.probabilityPct} · ${topPick.valueNote}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndividualThreePlusGoalsStrip(
+    homeTeam: String,
+    awayTeam: String,
+    homeThreePlusPct: Int,
+    awayThreePlusPct: Int,
+    lambdaH: Double,
+    lambdaA: Double,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = ElevatedSlate,
+        border = BorderStroke(1.dp, BorderSlate),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$homeTeam 3+ Gol",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "%$homeThreePlusPct · λ=${String.format(Locale.US, "%.2f", lambdaH)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (homeThreePlusPct >= 45) ElectricEmerald else TextPrimary,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$awayTeam 3+ Gol",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "%$awayThreePlusPct · λ=${String.format(Locale.US, "%.2f", lambdaA)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (awayThreePlusPct >= 45) CyanTelemetry else TextPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankedPredictionRow(prediction: RankedPrediction) {
+    val badgeColor = when {
+        prediction.confidenceScore >= 75 -> ElectricEmerald
+        prediction.confidenceScore >= 58 -> CyanTelemetry
+        else -> SignalAmber
+    }
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = ElevatedSlate.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, BorderSlate),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${prediction.category.displayName} · ${prediction.marketTitle}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                )
+                Text(
+                    text = prediction.pickLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = prediction.valueNote,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = ObsidianDarkChip(badgeColor),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "%${prediction.confidenceScore}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = badgeColor,
+                    )
+                    Text(
+                        text = "GÜVEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun ObsidianDarkChip(accent: Color): Color = when (accent) {
+    ElectricEmerald -> EmeraldDim
+    CyanTelemetry -> CyanDim
+    else -> AmberDim
+}
+
+@Composable
 private fun StatusBadge(
     text: String,
     containerColor: Color,
     contentColor: Color,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    leadingIcon: ImageVector? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -381,7 +620,7 @@ private fun OddTile(
     openingOdd: Double,
     currentOdd: Double,
     dropPct: Double,
-    impliedPct: Int,
+    truePct: Int,
     modifier: Modifier = Modifier,
 ) {
     val isSharpDrop = dropPct >= 8.0
@@ -403,7 +642,7 @@ private fun OddTile(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = "$label · %$impliedPct",
+                text = "$label · %$truePct",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
             )
@@ -435,10 +674,10 @@ private fun OddTile(
 }
 
 @Composable
-private fun ImpactChip(
+private fun TacticalChip(
     selected: Boolean,
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     activeColor: Color,
     activeContainer: Color,
     onClick: () -> Unit,
@@ -453,14 +692,14 @@ private fun ImpactChip(
         label = {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.labelSmall,
             )
         },
         leadingIcon = {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
         },
         colors = FilterChipDefaults.filterChipColors(
@@ -481,32 +720,6 @@ private fun ImpactChip(
 }
 
 @Composable
-private fun PredictionRow(
-    label: String,
-    value: String,
-    accentColor: Color,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = accentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun ConfidenceGauge(
     score: Int,
     modifier: Modifier = Modifier,
@@ -518,7 +731,7 @@ private fun ConfidenceGauge(
     )
     val gaugeColor = when {
         score >= 75 -> ElectricEmerald
-        score >= 55 -> CyanTelemetry
+        score >= 58 -> CyanTelemetry
         else -> SignalAmber
     }
 
@@ -527,7 +740,7 @@ private fun ConfidenceGauge(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
-            val strokeWidth = 7.dp.toPx()
+            val strokeWidth = 6.dp.toPx()
             val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
             val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
 
@@ -563,69 +776,6 @@ private fun ConfidenceGauge(
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
             )
-        }
-    }
-}
-
-@Composable
-private fun NextGoalDistributionBar(
-    homePct: Int,
-    awayPct: Int,
-    noGoalPct: Int,
-) {
-    val total = (homePct + awayPct + noGoalPct).coerceAtLeast(1).toFloat()
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Ev Gol %$homePct",
-                style = MaterialTheme.typography.labelSmall,
-                color = ElectricEmerald,
-            )
-            Text(
-                text = "Gol Yok %$noGoalPct",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextMuted,
-            )
-            Text(
-                text = "Dep Gol %$awayPct",
-                style = MaterialTheme.typography.labelSmall,
-                color = CyanTelemetry,
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(ElevatedSlate),
-        ) {
-            if (homePct > 0) {
-                Box(
-                    modifier = Modifier
-                        .weight(homePct / total)
-                        .height(6.dp)
-                        .background(ElectricEmerald),
-                )
-            }
-            if (noGoalPct > 0) {
-                Box(
-                    modifier = Modifier
-                        .weight(noGoalPct / total)
-                        .height(6.dp)
-                        .background(BorderSlate),
-                )
-            }
-            if (awayPct > 0) {
-                Box(
-                    modifier = Modifier
-                        .weight(awayPct / total)
-                        .height(6.dp)
-                        .background(CyanTelemetry),
-                )
-            }
         }
     }
 }

@@ -8,8 +8,8 @@ import com.example.data.local.MatchRadarEntity
 import com.example.data.local.MatchRadarRepository
 import com.example.data.local.OddsHistoryEntity
 import com.example.data.local.OranRadarDatabase
-import com.example.engine.MatchPrediction
-import com.example.engine.PredictionEngine
+import com.example.engine.MasterAnalysisResult
+import com.example.engine.MasterAnalyzer
 import com.example.scanner.ScreenScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,9 +26,18 @@ enum class RadarTab {
     ODDS_CHANGES,
 }
 
+enum class TacticalFlagType {
+    HOME_INJURY,
+    AWAY_INJURY,
+    HOME_RED,
+    AWAY_RED,
+    HOME_PRESSURE,
+    AWAY_PRESSURE,
+}
+
 data class MatchRadarUiItem(
     val entity: MatchRadarEntity,
-    val prediction: MatchPrediction,
+    val analysis: MasterAnalysisResult,
 )
 
 data class RadarUiState(
@@ -45,7 +54,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = OranRadarDatabase.getInstance(application)
     private val repository = MatchRadarRepository(database.matchRadarDao())
-    private val scanner = ScreenScanner()
+    private val scanner by lazy { ScreenScanner() }
 
     private val selectedTab = MutableStateFlow(RadarTab.LIVE_RADAR)
     private val isScanning = MutableStateFlow(false)
@@ -61,7 +70,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         val uiItems = matches.map { entity ->
             MatchRadarUiItem(
                 entity = entity,
-                prediction = PredictionEngine.analyze(entity),
+                analysis = MasterAnalyzer.analyze(entity),
             )
         }
         val sharpCount = matches.count { it.hasSharpDropAlert }
@@ -99,18 +108,21 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     val saved = withContext(Dispatchers.IO) {
                         repository.recordScannedMatch(parsed)
                     }
+                    val topPick = MasterAnalyzer.analyze(saved.match).topFeaturedPick
                     val message = if (saved.isFirstScan) {
-                        "${saved.match.homeTeam} - ${saved.match.awayTeam} açılış oranları kaydedildi."
+                        "${saved.match.homeTeam} - ${saved.match.awayTeam} açılış oranları kaydedildi · Öneri: ${topPick.pickLabel} (%${topPick.confidenceScore})"
                     } else if (saved.sharpDropTriggered) {
                         String.format(
                             Locale.US,
-                            "⚠️ %s - %s maçında %%%.1f sert oran düşüşü!",
+                            "⚠️ %s - %s %%%.1f sert düşüş! Öneri: %s (%%%d)",
                             saved.match.homeTeam,
                             saved.match.awayTeam,
                             saved.maxDropPercent,
+                            topPick.pickLabel,
+                            topPick.confidenceScore,
                         )
                     } else {
-                        "${saved.match.homeTeam} - ${saved.match.awayTeam} güncellendi."
+                        "${saved.match.homeTeam} - ${saved.match.awayTeam} güncellendi · Öneri: ${topPick.pickLabel}"
                     }
                     bannerState.value = message to false
                 },
@@ -138,53 +150,37 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             val saved = withContext(Dispatchers.IO) {
                 repository.recordScannedMatch(parsed)
             }
+            val topPick = MasterAnalyzer.analyze(saved.match).topFeaturedPick
             val message = if (saved.isFirstScan) {
-                "${saved.match.homeTeam} - ${saved.match.awayTeam} açılış oranları kaydedildi."
+                "${saved.match.homeTeam} - ${saved.match.awayTeam} kaydedildi · En Güvenli: ${topPick.pickLabel} (%${topPick.confidenceScore})"
             } else if (saved.sharpDropTriggered) {
                 String.format(
                     Locale.US,
-                    "⚠️ %s - %s maçında %%%.1f sert oran düşüşü!",
+                    "⚠️ %s - %s %%%.1f sert düşüş! En Güvenli: %s (%%%d)",
                     saved.match.homeTeam,
                     saved.match.awayTeam,
                     saved.maxDropPercent,
+                    topPick.pickLabel,
+                    topPick.confidenceScore,
                 )
             } else {
-                "${saved.match.homeTeam} - ${saved.match.awayTeam} güncellendi."
+                "${saved.match.homeTeam} - ${saved.match.awayTeam} güncellendi · En Güvenli: ${topPick.pickLabel}"
             }
             bannerState.value = message to false
             isScanning.value = false
         }
     }
 
-    fun toggleHomeMissingOrRed(entity: MatchRadarEntity) {
+    fun toggleTacticalFlag(entity: MatchRadarEntity, flagType: TacticalFlagType) {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.toggleImpactFlags(
+            repository.updateTacticalFlags(
                 matchKey = entity.matchKey,
-                homeMissingOrRedCard = !entity.homeMissingOrRedCard,
-                awayMissingOrRedCard = entity.awayMissingOrRedCard,
-                keyInjuryImpact = entity.keyInjuryImpact,
-            )
-        }
-    }
-
-    fun toggleAwayMissingOrRed(entity: MatchRadarEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.toggleImpactFlags(
-                matchKey = entity.matchKey,
-                homeMissingOrRedCard = entity.homeMissingOrRedCard,
-                awayMissingOrRedCard = !entity.awayMissingOrRedCard,
-                keyInjuryImpact = entity.keyInjuryImpact,
-            )
-        }
-    }
-
-    fun toggleKeyInjury(entity: MatchRadarEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.toggleImpactFlags(
-                matchKey = entity.matchKey,
-                homeMissingOrRedCard = entity.homeMissingOrRedCard,
-                awayMissingOrRedCard = entity.awayMissingOrRedCard,
-                keyInjuryImpact = !entity.keyInjuryImpact,
+                homeRed = if (flagType == TacticalFlagType.HOME_RED) !entity.homeMissingOrRedCard else entity.homeMissingOrRedCard,
+                awayRed = if (flagType == TacticalFlagType.AWAY_RED) !entity.awayMissingOrRedCard else entity.awayMissingOrRedCard,
+                homeInjury = if (flagType == TacticalFlagType.HOME_INJURY) !entity.homeInjuryImpact else entity.homeInjuryImpact,
+                awayInjury = if (flagType == TacticalFlagType.AWAY_INJURY) !entity.awayInjuryImpact else entity.awayInjuryImpact,
+                homePressure = if (flagType == TacticalFlagType.HOME_PRESSURE) !entity.homePressureAttack else entity.homePressureAttack,
+                awayPressure = if (flagType == TacticalFlagType.AWAY_PRESSURE) !entity.awayPressureAttack else entity.awayPressureAttack,
             )
         }
     }

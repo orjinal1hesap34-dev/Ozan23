@@ -139,9 +139,7 @@ class MainActivity : ComponentActivity() {
                         viewModel.scanRawText(rawText)
                     },
                     onSelectTab = viewModel::selectTab,
-                    onToggleHomeRed = viewModel::toggleHomeMissingOrRed,
-                    onToggleAwayRed = viewModel::toggleAwayMissingOrRed,
-                    onToggleInjury = viewModel::toggleKeyInjury,
+                    onToggleFlag = viewModel::toggleTacticalFlag,
                     onDeleteMatch = viewModel::deleteMatch,
                     onDismissBanner = viewModel::dismissBanner,
                 )

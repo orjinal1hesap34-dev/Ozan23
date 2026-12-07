@@ -12,7 +12,7 @@ interface MatchRadarDao {
     @Query("SELECT * FROM match_radars ORDER BY hasSharpDropAlert DESC, lastUpdatedAt DESC")
     fun observeAllMatches(): Flow<List<MatchRadarEntity>>
 
-    @Query("SELECT * FROM odds_history ORDER BY recordedAt DESC LIMIT 100")
+    @Query("SELECT * FROM odds_history ORDER BY recordedAt DESC LIMIT 120")
     fun observeOddsHistory(): Flow<List<OddsHistoryEntity>>
 
     @Query("SELECT * FROM match_radars WHERE matchKey = :matchKey LIMIT 1")
@@ -29,15 +29,21 @@ interface MatchRadarDao {
         UPDATE match_radars
         SET homeMissingOrRedCard = :homeRed,
             awayMissingOrRedCard = :awayRed,
-            keyInjuryImpact = :injury
+            homeInjuryImpact = :homeInjury,
+            awayInjuryImpact = :awayInjury,
+            homePressureAttack = :homePressure,
+            awayPressureAttack = :awayPressure
         WHERE matchKey = :matchKey
         """
     )
-    suspend fun updateImpactFlags(
+    suspend fun updateTacticalFlags(
         matchKey: String,
         homeRed: Boolean,
         awayRed: Boolean,
-        injury: Boolean,
+        homeInjury: Boolean,
+        awayInjury: Boolean,
+        homePressure: Boolean,
+        awayPressure: Boolean,
     )
 
     @Query("DELETE FROM match_radars WHERE matchKey = :matchKey")
