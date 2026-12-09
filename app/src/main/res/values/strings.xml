@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Oran Radar</string>
-    <string name="subtitle_offline_engine">Hibrit Oto-Radar &amp; Füzyon Tahmin Motoru</string>
+    <string name="subtitle_offline_engine">Canlı Ekran Okuyucu &amp; Çoklu Analiz Motoru</string>
     <string name="tab_live_radar">Canlı Radar</string>
     <string name="tab_odds_changes">Oran Takibi</string>
     <string name="tab_settings">Ayarlar</string>
@@ -38,14 +38,15 @@
     <string name="scan_and_save">Analiz Et ve Kaydet</string>
     <string name="cancel">İptal</string>
     <string name="floating_scan_odds">Oran Tara</string>
-    <string name="floating_scan_stats">İst. Tara</string>
+    <string name="floating_scan_stats">İstatistik Tara</string>
+    <string name="floating_scan_history">Geçmiş Tara</string>
     <string name="floating_autoscan_start">Oto: Başlat</string>
     <string name="floating_autoscan_running">Oto: %dsn ■</string>
     <string name="floating_open_app">Aç</string>
     <string name="floating_close">Kapat</string>
     <string name="service_notification_channel">Oran Radar Kayan Servis</string>
-    <string name="service_notification_title">Oran &amp; Füzyon Radar Aktif</string>
-    <string name="service_notification_body">Kayan panelde Oran Tara ve İst. Tara butonları hazır.</string>
+    <string name="service_notification_title">Oran &amp; Çoklu Analiz Radarı Aktif</string>
+    <string name="service_notification_body">Kayan panelde Oran Tara, İstatistik Tara ve Geçmiş Tara hazır.</string>
     <string name="cd_radar_hero">Taktiksel canlı radar arka plan görseli</string>
     <string name="cd_scan_button">Ekranı tara</string>
     <string name="settings_title">Radar &amp; Uyarı Ayarları</string>
@@ -55,4 +56,9 @@
     <string name="settings_threshold_title">Yüksek Güven Sinyal Eşiği</string>
     <string name="settings_vibration_title">Titreşim Uyarısı</string>
     <string name="settings_sound_title">Sesli Uyarı (Bip)</string>
+    <string name="match_detail_button">Kadro · Hava &amp; Geçmiş</string>
+    <string name="match_detail_title">Maç Detay, Kadro &amp; Hava Analizi</string>
+    <string name="squad_section_title">Sakat &amp; Kart Cezalı Oyuncular (Mevki Ağırlıklı)</string>
+    <string name="weather_section_title">Saha &amp; Hava Koşulları</string>
+    <string name="history_section_title">Geçmiş Form &amp; H2H Özeti</string>
 </resources>

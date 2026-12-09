@@ -13,9 +13,11 @@ data class MatchRadarEntity(
     val homeScore: Int = 0,
     val awayScore: Int = 0,
     val isLive: Boolean = false,
+    val matchPeriod: String = "PRE_MATCH", // PRE_MATCH, FIRST_HALF, HALF_TIME, SECOND_HALF
     // Source tracking flags
     val hasOddsData: Boolean = false,
     val hasStatsData: Boolean = false,
+    val hasHistoryData: Boolean = false,
     val lastScanSource: String = "MANUAL",
     // Opening / Previous / Current 1X2 Odds
     val openingHomeOdd: Double? = null,
@@ -66,10 +68,39 @@ data class MatchRadarEntity(
     val awayXg: Double? = null,
     val homeFormText: String? = null,
     val awayFormText: String? = null,
-    // Attack / Shot Momentum across last 3-5 auto-scans
+    val recentShotsDelta: Int = 0,
+    // History Form & H2H Analytics (from HistoryFormRobot)
+    val homeRecentMatchesCount: Int = 0,
+    val homeFormPoints: Int = 0,
+    val awayRecentMatchesCount: Int = 0,
+    val awayFormPoints: Int = 0,
+    val homeAvgGoalsScored: Double? = null,
+    val homeAvgGoalsConceded: Double? = null,
+    val awayAvgGoalsScored: Double? = null,
+    val awayAvgGoalsConceded: Double? = null,
+    val homeAvgCorners: Double? = null,
+    val awayAvgCorners: Double? = null,
+    val h2hAvgCorners: Double? = null,
+    val h2hMatchesCount: Int = 0,
+    val h2hHomeWins: Int = 0,
+    val h2hDraws: Int = 0,
+    val h2hAwayWins: Int = 0,
+    val h2hAvgTotalGoals: Double? = null,
+    val h2hBttsRatePct: Int? = null,
+    val historySummaryText: String = "",
+    // Attack / Shot Momentum across last 3-5 scans
     val homeShotAttackMomentum: Double = 0.0,
     val awayShotAttackMomentum: Double = 0.0,
     val momentumSummary: String = "",
+    // Squad Absences by Position (Injured / Suspended)
+    val homeMissingAttacker: Int = 0,
+    val homeMissingPlaymaker: Int = 0,
+    val homeMissingDefenseGk: Int = 0,
+    val awayMissingAttacker: Int = 0,
+    val awayMissingPlaymaker: Int = 0,
+    val awayMissingDefenseGk: Int = 0,
+    // Weather Condition (NORMAL, RAINY_HEAVY, WINDY, SNOWY_COLD)
+    val weatherCondition: String = "NORMAL",
     // Manual Tactical Selectors
     val homeMissingOrRedCard: Boolean = false,
     val awayMissingOrRedCard: Boolean = false,
@@ -80,6 +111,7 @@ data class MatchRadarEntity(
     // Metadata
     val rawOddsSnippet: String = "",
     val rawStatsSnippet: String = "",
+    val rawHistorySnippet: String = "",
     val firstScannedAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = System.currentTimeMillis(),
     val scanCount: Int = 1,

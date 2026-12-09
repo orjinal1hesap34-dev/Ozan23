@@ -44,7 +44,7 @@ import com.example.data.local.MatchScanRecordResult
 import com.example.data.local.OranRadarDatabase
 import com.example.data.local.RadarSettings
 import com.example.data.local.RadarSettingsRepository
-import com.example.engine.FusionAnalyzer
+import com.example.engine.MasterDecisionEngine
 import com.example.scanner.DetectedScanType
 import com.example.scanner.HybridScreenScanner
 import com.example.scanner.OcrRecognitionHelper
@@ -83,6 +83,7 @@ class FloatingRadarService : Service() {
     private var hudTextView: TextView? = null
     private var scanOddsButtonView: TextView? = null
     private var scanStatsButtonView: TextView? = null
+    private var scanHistoryButtonView: TextView? = null
     private var autoScanButtonView: TextView? = null
 
     private var mediaProjection: MediaProjection? = null
@@ -106,7 +107,7 @@ class FloatingRadarService : Service() {
                     stopAutoScan()
                 }
                 updateHud(
-                    message = "Ekran yakalama durdu • Accessibility aktifse oto-tarama devam edebilir.",
+                    message = "Ekran yakalama durdu • Accessibility aktifse tarama devam edebilir.",
                     balloonColorHex = COLOR_AMBER,
                 )
             }
@@ -221,7 +222,7 @@ class FloatingRadarService : Service() {
         virtualDisplay = display
         _hasProjectionPermission.value = true
         val accNote = if (RadarAccessibilityService.isConnected.value) "ACC+OCR" else "OCR"
-        updateHud("Hibrit Oto-Radar Hazır ($accNote)", COLOR_EMERALD)
+        updateHud("Manuel Radar Hazır ($accNote)", COLOR_EMERALD)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -246,7 +247,8 @@ class FloatingRadarService : Service() {
         }
         overlayContainer = container
 
-        val topRow = LinearLayout(this).apply {
+        // Row 1: Primary 3 manual scan buttons ([Oran Tara] [İstatistik Tara] [Geçmiş Tara])
+        val scanRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -265,9 +267,9 @@ class FloatingRadarService : Service() {
         val scanOddsButton = TextView(this).apply {
             text = getString(R.string.floating_scan_odds)
             setTextColor(Color.parseColor("#0A0E12"))
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(9), dp(6), dp(9), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(COLOR_EMERALD))
                 cornerRadius = dp(10).toFloat()
@@ -279,9 +281,9 @@ class FloatingRadarService : Service() {
         val scanStatsButton = TextView(this).apply {
             text = getString(R.string.floating_scan_stats)
             setTextColor(Color.parseColor("#0A0E12"))
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(9), dp(6), dp(9), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -296,9 +298,9 @@ class FloatingRadarService : Service() {
         }
         scanStatsButtonView = scanStatsButton
 
-        val autoScanButton = TextView(this).apply {
-            text = getString(R.string.floating_autoscan_start)
-            setTextColor(Color.parseColor("#F1F5F9"))
+        val scanHistoryButton = TextView(this).apply {
+            text = getString(R.string.floating_scan_history)
+            setTextColor(Color.parseColor("#0A0E12"))
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -309,8 +311,40 @@ class FloatingRadarService : Service() {
                 marginStart = dp(5)
             }
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E293B"))
+                setColor(Color.parseColor(COLOR_AMBER))
                 cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { triggerHybridScan(ScanTargetMode.HISTORY, isAuto = false) }
+        }
+        scanHistoryButtonView = scanHistoryButton
+
+        scanRow.addView(statusDot)
+        scanRow.addView(scanOddsButton)
+        scanRow.addView(scanStatsButton)
+        scanRow.addView(scanHistoryButton)
+
+        // Row 2: Optional Auto-Scan toggle (visible ONLY when enabled in Settings) + Open App + Close
+        val controlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(5), 0, 0)
+        }
+
+        val autoScanButton = TextView(this).apply {
+            text = getString(R.string.floating_autoscan_start)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = dp(5)
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = dp(9).toFloat()
             }
             visibility = if (currentSettings.autoScanEnabled) View.VISIBLE else View.GONE
             setOnClickListener { toggleAutoScan() }
@@ -320,18 +354,12 @@ class FloatingRadarService : Service() {
         val openButton = TextView(this).apply {
             text = getString(R.string.floating_open_app)
             setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                marginStart = dp(5)
-            }
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1A242E"))
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(9).toFloat()
             }
             setOnClickListener {
                 val launchIntent = Intent(this@FloatingRadarService, MainActivity::class.java).apply {
@@ -344,23 +372,20 @@ class FloatingRadarService : Service() {
         val closeButton = TextView(this).apply {
             text = "✕"
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 12.5f
-            setPadding(dp(8), dp(6), dp(4), dp(6))
+            textSize = 12f
+            setPadding(dp(10), dp(5), dp(4), dp(5))
             setOnClickListener {
                 stopAutoScan()
                 stopSelf()
             }
         }
 
-        topRow.addView(statusDot)
-        topRow.addView(scanOddsButton)
-        topRow.addView(scanStatsButton)
-        topRow.addView(autoScanButton)
-        topRow.addView(openButton)
-        topRow.addView(closeButton)
+        controlRow.addView(autoScanButton)
+        controlRow.addView(openButton)
+        controlRow.addView(closeButton)
 
         val hudLabel = TextView(this).apply {
-            text = "Manuel Radar · Oran Tara veya İst. Tara'ya basın"
+            text = "Manuel Radar · Oran, İstatistik veya Geçmiş Tara'ya basın"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11f
             maxLines = 4
@@ -368,7 +393,8 @@ class FloatingRadarService : Service() {
         }
         hudTextView = hudLabel
 
-        container.addView(topRow)
+        container.addView(scanRow)
+        container.addView(controlRow)
         container.addView(hudLabel)
 
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -501,8 +527,11 @@ class FloatingRadarService : Service() {
 
         isScanningNow = true
         if (!isAuto) {
-            if (mode == ScanTargetMode.STATS) scanStatsButtonView?.text = "..."
-            else scanOddsButtonView?.text = "..."
+            when (mode) {
+                ScanTargetMode.STATS -> scanStatsButtonView?.text = "..."
+                ScanTargetMode.HISTORY -> scanHistoryButtonView?.text = "..."
+                else -> scanOddsButtonView?.text = "..."
+            }
             updateHud("Hibrit okuyucu taranıyor...", COLOR_CYAN)
         }
 
@@ -530,13 +559,17 @@ class FloatingRadarService : Service() {
 
                 scanResult.fold(
                     onSuccess = { output ->
-                        val saved = withContext(Dispatchers.IO) {
+                        val saved: MatchScanRecordResult? = withContext(Dispatchers.IO) {
                             val srcLabel = output.source.badge
                             when (output.detectedType) {
                                 DetectedScanType.BOTH -> {
                                     val oRes = output.oddsData?.let { repository.recordOddsScan(it, srcLabel) }
                                     val sRes = output.statsData?.let { repository.recordStatsScan(it, srcLabel) }
-                                    sRes ?: oRes
+                                    val hRes = output.historyData?.let { repository.recordHistoryScan(it, srcLabel) }
+                                    hRes ?: sRes ?: oRes
+                                }
+                                DetectedScanType.HISTORY -> output.historyData?.let {
+                                    repository.recordHistoryScan(it, srcLabel)
                                 }
                                 DetectedScanType.STATS -> output.statsData?.let {
                                     repository.recordStatsScan(it, srcLabel)
@@ -552,11 +585,11 @@ class FloatingRadarService : Service() {
                             return@launch
                         }
 
-                        val fusion = FusionAnalyzer.analyze(saved.match)
-                        val top = fusion.topFeaturedPick
+                        val report = MasterDecisionEngine.analyze(saved.match)
+                        val top = report.topRecommendation
                         val isHighSignal = top.confidenceScore >= currentSettings.signalConfidenceThreshold ||
-                            fusion.valueAlerts.isNotEmpty()
-                        val isSharpDrop = saved.sharpDropTriggered || saved.match.hasSharpDropAlert
+                            report.valueOpportunities.isNotEmpty()
+                        val isSharpDrop = saved.sharpDropTriggered || report.sharpDropAlert
 
                         val balloonColor = when {
                             saved.sharpDropTriggered -> COLOR_CRIMSON
@@ -569,20 +602,20 @@ class FloatingRadarService : Service() {
                         if (saved.sharpDropTriggered) {
                             alertLines += String.format(Locale.US, "⚠️ %%%.1f KESKİN DÜŞÜŞ!", saved.maxDropPercent)
                         }
-                        if (fusion.valueAlerts.isNotEmpty()) {
-                            alertLines += "🔥 ${fusion.valueAlerts.first().title}"
+                        if (report.valueOpportunities.isNotEmpty()) {
+                            alertLines += "🔥 ${report.valueOpportunities.first().title}"
                         }
                         if (saved.match.momentumSummary.isNotBlank()) {
                             alertLines += "⚡ ${saved.match.momentumSummary}"
                         }
                         val extra = if (alertLines.isNotEmpty()) "\n${alertLines.joinToString("\n")}" else ""
 
-                        val hudText = "${saved.match.homeTeam} ${saved.match.homeScore}-${saved.match.awayScore} ${saved.match.awayTeam} [${output.source.badge}]\n" +
-                            "Tahmin: ${top.pickLabel} (%${top.confidenceScore})$extra"
+                        val hudText = "${saved.match.homeTeam} ${saved.match.homeScore}-${saved.match.awayScore} ${saved.match.awayTeam} [${report.period.label} · ${output.source.badge}]\n" +
+                            "Öneri: ${top.pickLabel} (%${top.confidenceScore})$extra"
                         updateHud(hudText, balloonColor)
 
-                        if (saved.sharpDropTriggered || (isHighSignal && (fusion.valueAlerts.isNotEmpty() || !isAuto || saved.isFirstScan || isSharpDrop))) {
-                            val sig = "${saved.match.matchKey}_${top.id}_${saved.sharpDropTriggered}_${fusion.valueAlerts.size}"
+                        if (saved.sharpDropTriggered || (isHighSignal && (report.valueOpportunities.isNotEmpty() || !isAuto || saved.isFirstScan || isSharpDrop))) {
+                            val sig = "${saved.match.matchKey}_${top.id}_${saved.sharpDropTriggered}_${report.valueOpportunities.size}"
                             triggerAlertWithCooldown(sig)
                         }
                     },
@@ -598,6 +631,7 @@ class FloatingRadarService : Service() {
                 overlayContainer?.visibility = View.VISIBLE
                 scanOddsButtonView?.text = getString(R.string.floating_scan_odds)
                 scanStatsButtonView?.text = getString(R.string.floating_scan_stats)
+                scanHistoryButtonView?.text = getString(R.string.floating_scan_history)
                 isScanningNow = false
             }
         }

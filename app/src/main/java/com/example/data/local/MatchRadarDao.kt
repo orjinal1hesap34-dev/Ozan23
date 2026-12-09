@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MatchRadarDao {
 
-    @Query("SELECT * FROM match_radars ORDER BY (hasOddsData AND hasStatsData) DESC, hasSharpDropAlert DESC, lastUpdatedAt DESC")
+    @Query("SELECT * FROM match_radars ORDER BY (hasOddsData AND hasStatsData) DESC, hasHistoryData DESC, hasSharpDropAlert DESC, lastUpdatedAt DESC")
     fun observeAllMatches(): Flow<List<MatchRadarEntity>>
 
     @Query("SELECT * FROM odds_history ORDER BY recordedAt DESC LIMIT 120")
@@ -57,6 +57,45 @@ interface MatchRadarDao {
         homePressure: Boolean,
         awayPressure: Boolean,
     )
+
+    @Query(
+        """
+        UPDATE match_radars
+        SET homeMissingAttacker = :homeAttacker,
+            homeMissingPlaymaker = :homePlaymaker,
+            homeMissingDefenseGk = :homeDefenseGk,
+            awayMissingAttacker = :awayAttacker,
+            awayMissingPlaymaker = :awayPlaymaker,
+            awayMissingDefenseGk = :awayDefenseGk,
+            weatherCondition = :weatherCondition,
+            homeMissingOrRedCard = :homeRed,
+            awayMissingOrRedCard = :awayRed,
+            homeInjuryImpact = :homeInjury,
+            awayInjuryImpact = :awayInjury,
+            homePressureAttack = :homePressure,
+            awayPressureAttack = :awayPressure
+        WHERE matchKey = :matchKey
+        """
+    )
+    suspend fun updateSquadWeatherAndTactics(
+        matchKey: String,
+        homeAttacker: Int,
+        homePlaymaker: Int,
+        homeDefenseGk: Int,
+        awayAttacker: Int,
+        awayPlaymaker: Int,
+        awayDefenseGk: Int,
+        weatherCondition: String,
+        homeRed: Boolean,
+        awayRed: Boolean,
+        homeInjury: Boolean,
+        awayInjury: Boolean,
+        homePressure: Boolean,
+        awayPressure: Boolean,
+    )
+
+    @Query("UPDATE match_radars SET matchPeriod = :matchPeriod WHERE matchKey = :matchKey")
+    suspend fun updateMatchPeriod(matchKey: String, matchPeriod: String)
 
     @Query("DELETE FROM match_radars WHERE matchKey = :matchKey")
     suspend fun deleteMatch(matchKey: String)

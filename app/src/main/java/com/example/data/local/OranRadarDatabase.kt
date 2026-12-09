@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         OddsHistoryEntity::class,
         StatsHistoryEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = false,
 )
 abstract class OranRadarDatabase : RoomDatabase() {

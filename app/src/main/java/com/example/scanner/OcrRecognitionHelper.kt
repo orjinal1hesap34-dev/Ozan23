@@ -19,11 +19,13 @@ enum class ScanTargetMode {
     AUTO,
     ODDS,
     STATS,
+    HISTORY,
 }
 
 enum class DetectedScanType {
     ODDS,
     STATS,
+    HISTORY,
     BOTH,
 }
 
@@ -97,8 +99,10 @@ object OcrTextParsers {
     val DECIMAL_ODD_REGEX = Regex("""\b(\d{1,2}\.\d{2})\b""")
     val DECIMAL_COMMA_REGEX = Regex("""(\d),(\d)""")
     private val MINUTE_REGEX = Regex(
-        """(?:dk\.?\s*(\d{1,3}(?:\+\d{1,2})?)|(\d{1,3})(?:\+\d{1,2})?\s*[']|(\d{1,3})\s*\.?\s*dk)""",
+        """(?:dk\.?\s*(\d{1,3}(?:\+\d{1,2})?)|(\d{1,3})(?:\+\d{1,2})?\s*[']|(\d{1,3})\s*\.?\s*dk|\b(\d{1,3})\+\d{1,2}\b)""",
     )
+    private val FIRST_HALF_SHORT_REGEX = Regex("""\b1\.?\s*y\b""")
+    private val SECOND_HALF_SHORT_REGEX = Regex("""\b2\.?\s*y\b""")
     val HALFTIME_REGEX = Regex("""\b(?:iy|ht|devre\s*arasi)\b""")
     private val SCORE_REGEX = Regex("""\b([0-9]|1[0-5])\s*(?:-|:)\s*([0-9]|1[0-5])\b""")
     private val CLOCK_TIME_REGEX = Regex("""\b(?:1\d|2[0-3]):[0-5]\d\b""")
@@ -158,6 +162,39 @@ object OcrTextParsers {
         }
         if (HALFTIME_REGEX.containsMatchIn(normalizedText)) return 45
         return 0
+    }
+
+    fun extractMatchPeriod(normalizedText: String, minute: Int = extractMinute(normalizedText)): String {
+        val hasSecondHalfMarker = normalizedText.contains("2. yari") ||
+            normalizedText.contains("2.yari") ||
+            normalizedText.contains("ikinci yari") ||
+            normalizedText.contains("2nd half") ||
+            SECOND_HALF_SHORT_REGEX.containsMatchIn(normalizedText)
+        if (hasSecondHalfMarker || minute >= 46) {
+            return "SECOND_HALF"
+        }
+
+        val hasFirstHalfMarker = normalizedText.contains("1. yari") ||
+            normalizedText.contains("1.yari") ||
+            normalizedText.contains("ilk yari") ||
+            normalizedText.contains("1st half") ||
+            FIRST_HALF_SHORT_REGEX.containsMatchIn(normalizedText)
+
+        val hasHtToken = Regex("""\bht\b""").containsMatchIn(normalizedText)
+        val hasIyToken = Regex("""\biy\b""").containsMatchIn(normalizedText)
+        val hasHalfTimeMarker = normalizedText.contains("devre arasi") ||
+            normalizedText.contains("half time") ||
+            hasHtToken ||
+            (hasIyToken && !hasFirstHalfMarker && minute !in 1..44)
+        if (hasHalfTimeMarker) {
+            return "HALF_TIME"
+        }
+
+        if (hasFirstHalfMarker || minute in 1..45) {
+            return "FIRST_HALF"
+        }
+
+        return "PRE_MATCH"
     }
 
     fun extractScore(normalizedText: String): Pair<Int, Int>? {
@@ -246,9 +283,17 @@ object SmartScanClassifier {
     fun detectType(rawText: String): DetectedScanType {
         val hasOdds = OddsScannerRobot.parseOddsText(rawText) != null
         val hasStats = StatsScannerRobot.parseStatsText(rawText) != null
+        val historyData = HistoryFormRobot.parseHistoryText(rawText)
+        val hasDedicatedHistory = historyData != null && (
+            !hasStats ||
+                historyData.h2hMatchesCount > 0 ||
+                historyData.homeAvgGoalsScored != null
+            )
+        val count = listOf(hasOdds, hasStats, hasDedicatedHistory).count { it }
         return when {
-            hasOdds && hasStats -> DetectedScanType.BOTH
+            count >= 2 -> DetectedScanType.BOTH
             hasStats -> DetectedScanType.STATS
+            historyData != null -> DetectedScanType.HISTORY
             else -> DetectedScanType.ODDS
         }
     }

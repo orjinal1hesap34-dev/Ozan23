@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.TrendingDown
@@ -86,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.MatchRadarEntity
 import com.example.data.local.RadarSettings
+import com.example.engine.MatchPeriod
+import com.example.engine.WeatherType
 import com.example.scanner.ScanTargetMode
 import com.example.ui.theme.AmberDim
 import com.example.ui.theme.BorderSlate
@@ -116,6 +120,17 @@ fun RadarScreen(
     onSubmitTextScan: (String, ScanTargetMode) -> Unit,
     onSelectTab: (RadarTab) -> Unit,
     onToggleFlag: (MatchRadarEntity, TacticalFlagType) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onCloseDetail: () -> Unit,
+    onUpdateSquadWeather: (
+        MatchRadarEntity,
+        Int, Int, Int,
+        Int, Int, Int,
+        WeatherType,
+        Boolean, Boolean,
+        Boolean, Boolean,
+    ) -> Unit,
+    onUpdateMatchPeriod: (MatchRadarEntity, MatchPeriod) -> Unit,
     onDeleteMatch: (String) -> Unit,
     onSetAutoScanEnabled: (Boolean) -> Unit,
     onSetAutoScanInterval: (Int) -> Unit,
@@ -126,6 +141,26 @@ fun RadarScreen(
     onTestAlerts: () -> Unit,
     onDismissBanner: () -> Unit,
 ) {
+    val detailMatch = uiState.selectedDetailMatch
+    if (detailMatch != null) {
+        MatchDetailScreen(
+            item = detailMatch,
+            onClose = onCloseDetail,
+            onUpdateMatchPeriod = { period -> onUpdateMatchPeriod(detailMatch.entity, period) },
+            onUpdateSquadWeather = { hAtt, hPlay, hDef, aAtt, aPlay, aDef, weather, hRed, aRed, hPress, aPress ->
+                onUpdateSquadWeather(
+                    detailMatch.entity,
+                    hAtt, hPlay, hDef,
+                    aAtt, aPlay, aDef,
+                    weather,
+                    hRed, aRed,
+                    hPress, aPress,
+                )
+            },
+        )
+        return
+    }
+
     var showTextScanDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = uiState.selectedTab != RadarTab.LIVE_RADAR) {
@@ -287,6 +322,7 @@ fun RadarScreen(
                                 MatchRadarCard(
                                     item = item,
                                     onToggleFlag = { flag -> onToggleFlag(item.entity, flag) },
+                                    onOpenDetail = { onOpenDetail(item.entity.matchKey) },
                                     onDelete = { onDeleteMatch(item.entity.matchKey) },
                                 )
                             }
@@ -996,31 +1032,35 @@ private fun ScanModeSelectorRow(
     onSelectMode: (ScanTargetMode) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         val options = listOf(
             ScanTargetMode.AUTO to "Otomatik",
             ScanTargetMode.ODDS to "Oran Tara",
             ScanTargetMode.STATS to "İstatistik Tara",
+            ScanTargetMode.HISTORY to "Geçmiş Tara",
         )
         options.forEach { (mode, label) ->
             val selected = selectedMode == mode
             val accent = when (mode) {
                 ScanTargetMode.ODDS -> ElectricEmerald
                 ScanTargetMode.STATS -> CyanTelemetry
+                ScanTargetMode.HISTORY -> SignalAmber
                 ScanTargetMode.AUTO -> SignalAmber
             }
             val bg = when (mode) {
                 ScanTargetMode.ODDS -> EmeraldDim
                 ScanTargetMode.STATS -> CyanDim
+                ScanTargetMode.HISTORY -> AmberDim
                 ScanTargetMode.AUTO -> AmberDim
             }
             FilterChip(
                 selected = selected,
                 onClick = { onSelectMode(mode) },
                 modifier = Modifier
-                    .weight(1f)
                     .minimumInteractiveComponentSize()
                     .testTag("scan_mode_${mode.name.lowercase()}"),
                 label = {

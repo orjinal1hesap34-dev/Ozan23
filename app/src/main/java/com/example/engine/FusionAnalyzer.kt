@@ -1,193 +1,258 @@
 package com.example.engine
 
-import com.example.data.local.MatchRadarEntity
 import java.util.Locale
 import kotlin.math.roundToInt
 
 object FusionAnalyzer {
 
-    fun analyze(match: MatchRadarEntity): FusionAnalysisResult {
+    fun analyze(
+        odds: OddsSnapshot,
+        stats: LiveStatsSnapshot,
+        history: HistoryFormSnapshot,
+        squadWeather: SquadAndWeatherContext,
+    ): MasterDecisionReport {
+        val activeSourceCount = listOf(odds.hasOddsData, stats.hasStatsData, history.hasHistoryData).count { it }
         val mode = when {
-            match.hasOddsData && match.hasStatsData -> AnalysisMode.FUSION_COMBINED
-            match.hasStatsData -> AnalysisMode.STATS_ONLY
+            activeSourceCount >= 2 -> AnalysisMode.FUSION_COMBINED
+            stats.hasStatsData -> AnalysisMode.STATS_ONLY
+            history.hasHistoryData -> AnalysisMode.HISTORY_ONLY
             else -> AnalysisMode.ODDS_ONLY
         }
 
-        val matchResult = MatchResultRobot.analyze(match, mode)
-        val goals = GoalRobot.analyze(match, matchResult, mode)
-        val corners = CornerRobot.analyze(match, matchResult, goals, mode)
-        val throwIns = ThrowInRobot.analyze(match, goals)
-        val cards = CardRobot.analyze(match)
+        val adjustment = SquadAndWeatherEngine.evaluate(odds.homeTeam, odds.awayTeam, squadWeather)
 
-        val rawPredictions = matchResult.predictions +
-            goals.predictions +
-            corners.predictions +
-            throwIns.predictions +
-            cards.predictions
+        val fusion = FusionLambda.compute(
+            odds = odds,
+            stats = stats,
+            history = history,
+            squadWeather = squadWeather,
+            adjustment = adjustment,
+            mode = mode,
+        )
 
-        val valueAlerts = if (mode == AnalysisMode.FUSION_COMBINED) {
-            detectContradictionsAndValue(match, matchResult, goals, corners)
+        val matchResultPicks = MatchResultRobot.generatePicks(
+            odds = odds,
+            stats = stats,
+            fusion = fusion,
+            squadWeather = squadWeather,
+            mode = mode,
+        )
+
+        val goalOutput = GoalRobot.generatePicks(
+            odds = odds,
+            stats = stats,
+            fusion = fusion,
+            mode = mode,
+        )
+
+        val halfTimeNextGoalPicks = HalfTimeNextGoalEngine.generatePicks(
+            odds = odds,
+            stats = stats,
+            fusion = fusion,
+            squadWeather = squadWeather,
+        )
+
+        val cornerOutput = CornerRobot.generatePicks(
+            odds = odds,
+            stats = stats,
+            history = history,
+            fusion = fusion,
+            adjustment = adjustment,
+            squadWeather = squadWeather,
+        )
+
+        val throwInOutput = ThrowInRobot.generatePicks(
+            odds = odds,
+            stats = stats,
+            projectedGoals = goalOutput.projectedTotalGoals,
+            adjustment = adjustment,
+            squadWeather = squadWeather,
+        )
+
+        val cardOutput = CardRobot.generatePicks(
+            odds = odds,
+            stats = stats,
+            adjustment = adjustment,
+            squadWeather = squadWeather,
+        )
+
+        val valueOpportunities = if (mode == AnalysisMode.FUSION_COMBINED && odds.hasOddsData && stats.hasStatsData) {
+            detectValueOpportunities(odds, fusion, goalOutput, cornerOutput)
+                .filter { LiveMarketFilter.isPickActive(stats, it.predictionId, "") }
         } else {
             emptyList()
         }
 
-        val boostMap = valueAlerts.associate { it.predictionId to it.edgePercent }
-        val adjustedPredictions = rawPredictions.map { pred ->
-            val edge = boostMap[pred.id]
+        val edgeBoostById = valueOpportunities.associate { it.predictionId to it.edgePercent }
+        val combinedRawPicks = (
+            matchResultPicks +
+                halfTimeNextGoalPicks +
+                goalOutput.picks +
+                cornerOutput.picks +
+                throwInOutput.picks +
+                cardOutput.picks
+            ).map { pick ->
+            val edge = edgeBoostById[pick.id]
             if (edge != null && edge > 0) {
-                val boost = (edge / 2).coerceIn(5, 14)
-                pred.copy(
-                    confidenceScore = (pred.confidenceScore + boost).coerceIn(20, 98),
-                    valueNote = "${pred.valueNote} · +%$edge Değer Çelişkisi",
+                val boost = (edge / 2).coerceIn(4, 12)
+                pick.copy(
+                    confidenceScore = (pick.confidenceScore + boost).coerceIn(20, 98),
+                    plainReason = "${pick.plainReason} Açıklanan oran, saha içi istatistiklere göre +%$edge daha değerli görünüyor.",
                 )
             } else {
-                pred
+                pick
             }
         }.sortedWith(
-            compareByDescending<RankedPrediction> { it.confidenceScore }
+            compareByDescending<PredictionPick> { it.confidenceScore }
                 .thenByDescending { it.probabilityPct },
         )
 
-        val topPick = adjustedPredictions.first()
-        val summary = buildSummary(match, mode, topPick, goals, valueAlerts)
+        val filtered = LiveMarketFilter.filter(
+            homeTeam = odds.homeTeam,
+            awayTeam = odds.awayTeam,
+            stats = stats,
+            picks = combinedRawPicks,
+        )
 
-        return FusionAnalysisResult(
+        val topPick = filtered.activePicks.first()
+        val summary = buildPlainSummary(
+            odds = odds,
+            stats = stats,
             mode = mode,
-            matchResult = matchResult,
-            goals = goals,
-            corners = corners,
-            throwIns = throwIns,
-            cards = cards,
-            topFeaturedPick = topPick,
-            valueAlerts = valueAlerts,
-            allRankedPredictions = adjustedPredictions,
-            tacticalSummary = summary,
+            adjustment = adjustment,
+            topPick = topPick,
+            projectedTotalGoals = goalOutput.projectedTotalGoals,
+            valueOpportunities = valueOpportunities,
+        )
+
+        return MasterDecisionReport(
+            homeTeam = odds.homeTeam,
+            awayTeam = odds.awayTeam,
+            period = stats.period,
+            minute = stats.minute,
+            homeGoals = stats.homeGoals,
+            awayGoals = stats.awayGoals,
+            analysisMode = mode,
+            sharpDropAlert = odds.sharpDropAlert,
+            sharpDropSummary = odds.sharpDropTargetLabel,
+            trueHomePct = fusion.trueHomePct,
+            trueDrawPct = fusion.trueDrawPct,
+            trueAwayPct = fusion.trueAwayPct,
+            expectedRemainingHomeGoals = fusion.lambdaHomeRemaining,
+            expectedRemainingAwayGoals = fusion.lambdaAwayRemaining,
+            projectedTotalGoals = goalOutput.projectedTotalGoals,
+            projectedTotalCorners = cornerOutput.projectedTotalCorners,
+            projectedThrowIns = throwInOutput.projectedThrowIns,
+            homeThreePlusPct = goalOutput.homeThreePlusPct,
+            awayThreePlusPct = goalOutput.awayThreePlusPct,
+            showHomeThreePlus = stats.homeGoals < 3,
+            showAwayThreePlus = stats.awayGoals < 3,
+            redCardRiskPct = cardOutput.redCardRiskPct,
+            squadWeatherAdjustment = adjustment,
+            valueOpportunities = valueOpportunities,
+            topRecommendation = topPick,
+            allActivePicks = filtered.activePicks,
+            hiddenRealizedMarkets = filtered.hiddenMarkets,
+            plainSummary = summary,
         )
     }
 
-    private fun detectContradictionsAndValue(
-        match: MatchRadarEntity,
-        matchResult: MatchResultAnalysis,
-        goals: GoalAnalysis,
-        corners: CornerAnalysis,
-    ): List<FusionValueAlert> {
-        val alerts = mutableListOf<FusionValueAlert>()
-
-        // 1. Check 1X2 Stats dominance vs implied odd probability (1 / odd)
-        val statsH = matchResult.statsHomePct
-        val statsA = matchResult.statsAwayPct
-        val oddH = match.currentHomeOdd
-        val oddA = match.currentAwayOdd
+    private fun detectValueOpportunities(
+        odds: OddsSnapshot,
+        fusion: FusionResult,
+        goalOutput: GoalOutput,
+        cornerOutput: CornerOutput,
+    ): List<ValueOpportunity> {
+        val alerts = mutableListOf<ValueOpportunity>()
+        val statsH = fusion.statsHomePct
+        val statsA = fusion.statsAwayPct
+        val oddH = odds.currentHomeOdd
+        val oddA = odds.currentAwayOdd
 
         if (statsH != null && oddH != null && oddH >= 1.50) {
-            val oddImpliedHomePct = ((1.0 / oddH) * 100.0).roundToInt()
-            val edge = statsH - oddImpliedHomePct
+            val oddPct = ((1.0 / oddH) * 100.0).roundToInt()
+            val edge = statsH - oddPct
             if (edge >= 12) {
-                alerts += FusionValueAlert(
+                alerts += ValueOpportunity(
                     predictionId = "ms_1",
-                    title = "${match.homeTeam} Baskın · Oran Yüksek (${String.format(Locale.US, "%.2f", oddH)})",
-                    detail = "İstatistik gücü %$statsH iken oranın zımni olasılığı %$oddImpliedHomePct (+%$edge değer farkı).",
+                    title = "${odds.homeTeam} Baskın · Oran Yüksek (${String.format(Locale.US, "%.2f", oddH)})",
+                    plainDetail = "Saha istatistikleri ${odds.homeTeam} tarafını %$statsH güçlü gösterirken verilen oran %$oddPct ihtimal veriyor.",
                     edgePercent = edge,
                 )
             }
         }
-
         if (statsA != null && oddA != null && oddA >= 1.50) {
-            val oddImpliedAwayPct = ((1.0 / oddA) * 100.0).roundToInt()
-            val edge = statsA - oddImpliedAwayPct
+            val oddPct = ((1.0 / oddA) * 100.0).roundToInt()
+            val edge = statsA - oddPct
             if (edge >= 12) {
-                alerts += FusionValueAlert(
+                alerts += ValueOpportunity(
                     predictionId = "ms_2",
-                    title = "${match.awayTeam} Baskın · Oran Yüksek (${String.format(Locale.US, "%.2f", oddA)})",
-                    detail = "İstatistik gücü %$statsA iken oranın zımni olasılığı %$oddImpliedAwayPct (+%$edge değer farkı).",
+                    title = "${odds.awayTeam} Baskın · Oran Yüksek (${String.format(Locale.US, "%.2f", oddA)})",
+                    plainDetail = "Saha istatistikleri ${odds.awayTeam} tarafını %$statsA güçlü gösterirken verilen oran %$oddPct ihtimal veriyor.",
                     edgePercent = edge,
                 )
             }
         }
-
-        // 2. Check Goals Tempo (xG / Shots on Target) vs 2.5 Over/Under odds
-        val statsOver25 = goals.statsOver25Pct
-        val overOdd = match.currentOver25Odd
-        val underOdd = match.currentUnder25Odd
+        val statsOver25 = goalOutput.statsOver25Pct
+        val overOdd = odds.over25Odd
         if (statsOver25 != null && overOdd != null && overOdd >= 1.40) {
-            val oddOverImplied = ((1.0 / overOdd) * 100.0).roundToInt()
-            val edge = statsOver25 - oddOverImplied
+            val oddPct = ((1.0 / overOdd) * 100.0).roundToInt()
+            val edge = statsOver25 - oddPct
             if (edge >= 12) {
-                alerts += FusionValueAlert(
+                alerts += ValueOpportunity(
                     predictionId = "goal_ou25",
                     title = "Gol Temposu Yüksek · 2.5 Üst Değerli (${String.format(Locale.US, "%.2f", overOdd)})",
-                    detail = "Şut/xG verisi %$statsOver25 Üst üretiyor; oran zımni olasılığı %$oddOverImplied (+%$edge fırsat).",
-                    edgePercent = edge,
-                )
-            }
-        } else if (statsOver25 != null && underOdd != null && underOdd >= 1.40) {
-            val statsUnder = 100 - statsOver25
-            val oddUnderImplied = ((1.0 / underOdd) * 100.0).roundToInt()
-            val edge = statsUnder - oddUnderImplied
-            if (edge >= 12) {
-                alerts += FusionValueAlert(
-                    predictionId = "goal_ou25",
-                    title = "Kısır Maç · 2.5 Alt Değerli (${String.format(Locale.US, "%.2f", underOdd)})",
-                    detail = "İstatistikler %$statsUnder Alt gösteriyor; oran zımni olasılığı %$oddUnderImplied (+%$edge fırsat).",
+                    plainDetail = "Şut ve atak verileri %$statsOver25 ihtimalle 3+ gol gösterirken oran %$oddPct seviyesinde kalmış.",
                     edgePercent = edge,
                 )
             }
         }
-
-        // 3. Check Corner Pressure vs Corner Odd
-        val cornerOdd = match.cornerOverOdd
-        if (cornerOdd != null && cornerOdd >= 1.45 && corners.overPickLabel.contains("ÜST")) {
-            val oddCornerImplied = ((1.0 / cornerOdd) * 100.0).roundToInt()
-            val edge = corners.overProbPct - oddCornerImplied
+        val cornerOdd = odds.cornerOverOdd
+        if (cornerOdd != null && cornerOdd >= 1.45 && cornerOutput.overPickLabel.contains("ÜST")) {
+            val oddPct = ((1.0 / cornerOdd) * 100.0).roundToInt()
+            val edge = cornerOutput.overProbPct - oddPct
             if (edge >= 12) {
-                alerts += FusionValueAlert(
+                alerts += ValueOpportunity(
                     predictionId = "corner_total",
                     title = "Korner Baskısı Değerli (${String.format(Locale.US, "%.2f", cornerOdd)})",
-                    detail = "Canlı atak/korner temposu %${corners.overProbPct} Üst üretiyor (oran zımnisi %$oddCornerImplied).",
+                    plainDetail = "Kanat atakları korner üst ihtimalini %${cornerOutput.overProbPct} gösterirken oran %$oddPct seviyesinde.",
                     edgePercent = edge,
                 )
             }
         }
-
         return alerts.sortedByDescending { it.edgePercent }
     }
 
-    private fun buildSummary(
-        match: MatchRadarEntity,
+    private fun buildPlainSummary(
+        odds: OddsSnapshot,
+        stats: LiveStatsSnapshot,
         mode: AnalysisMode,
-        topPick: RankedPrediction,
-        goals: GoalAnalysis,
-        valueAlerts: List<FusionValueAlert>,
+        adjustment: SquadWeatherAdjustment,
+        topPick: PredictionPick,
+        projectedTotalGoals: Double,
+        valueOpportunities: List<ValueOpportunity>,
     ): String {
-        val signals = mutableListOf<String>()
-        if (valueAlerts.isNotEmpty()) {
-            signals += "${valueAlerts.size} değerli çelişki"
+        val highlights = mutableListOf<String>()
+        if (odds.sharpDropAlert && odds.sharpDropTargetLabel != null) {
+            highlights += "${odds.sharpDropTargetLabel} sert oran düşüşü"
         }
-        val momentumNote = if (match.momentumSummary.isNotBlank()) " · İvme: ${match.momentumSummary}" else ""
-        if (match.hasSharpDropAlert) {
-            val maxDrop = maxOf(match.homeDropPercent, match.drawDropPercent, match.awayDropPercent)
-            signals += String.format(Locale.US, "%%%.1f keskin oran düşüşü", maxDrop)
+        if (valueOpportunities.isNotEmpty()) {
+            highlights += "${valueOpportunities.size} değerli oran fırsatı"
         }
-        if (match.oddsDropVelocityPct >= 3.5) {
-            signals += String.format(Locale.US, "%%%.1f hızlı düşüş ivmesi", match.oddsDropVelocityPct)
+        if (stats.recentShotsDelta >= 3) {
+            highlights += "son bölümde +${stats.recentShotsDelta} şutluk tempo artışı"
         }
-        if (match.homeShotAttackMomentum >= 6.0) signals += "${match.homeTeam} yoğun atak ivmesi"
-        if (match.awayShotAttackMomentum >= 6.0) signals += "${match.awayTeam} yoğun atak ivmesi"
-        if (match.homeMissingOrRedCard) signals += "${match.homeTeam} kırmızı/eksik"
-        if (match.awayMissingOrRedCard) signals += "${match.awayTeam} kırmızı/eksik"
-        if (match.homeInjuryImpact) signals += "${match.homeTeam} sakatlık"
-        if (match.awayInjuryImpact) signals += "${match.awayTeam} sakatlık"
-        if (match.homePressureAttack) signals += "${match.homeTeam} baskı/atak"
-        if (match.awayPressureAttack) signals += "${match.awayTeam} baskı/atak"
-
-        val prefix = if (signals.isNotEmpty()) "${signals.joinToString(", ")} · " else ""
-        return "[${mode.displayName}] ${prefix}${topPick.robotName}: '${topPick.pickLabel}' (%${topPick.confidenceScore} güven); " +
+        if (adjustment.plainNotes.isNotEmpty()) {
+            highlights += adjustment.plainNotes.first()
+        }
+        val prefix = if (highlights.isNotEmpty()) "${highlights.joinToString(" · ")} · " else ""
+        return "[${mode.displayName} · ${stats.period.label}] $prefix" +
             String.format(
                 Locale.US,
-                "kalan gol beklentisi λ=%.2f–%.2f%s.",
-                goals.lambdaHomeRemaining,
-                goals.lambdaAwayRemaining,
-                momentumNote,
+                "Öne çıkan tercih: %s (%%%d güven). Maç geneli beklentisi %.1f gol.",
+                topPick.pickLabel,
+                topPick.confidenceScore,
+                projectedTotalGoals,
             )
     }
 }

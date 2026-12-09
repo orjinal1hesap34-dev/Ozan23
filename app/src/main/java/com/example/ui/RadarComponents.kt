@@ -26,10 +26,13 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.PersonOff
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -64,9 +68,11 @@ import com.example.R
 import com.example.data.local.MatchRadarEntity
 import com.example.data.local.OddsHistoryEntity
 import com.example.engine.AnalysisMode
-import com.example.engine.FusionValueAlert
-import com.example.engine.RankedPrediction
-import com.example.engine.RobotCategory
+import com.example.engine.MasterDecisionReport
+import com.example.engine.MatchPeriod
+import com.example.engine.PickCategory
+import com.example.engine.PredictionPick
+import com.example.engine.ValueOpportunity
 import com.example.ui.theme.AmberDim
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.CrimsonAlert
@@ -85,13 +91,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class CardMarketFilter(val label: String, val category: RobotCategory?) {
+private enum class CardMarketFilter(val label: String, val category: PickCategory?) {
     ALL("Tümü", null),
-    MS("MS 1/X/2", RobotCategory.MATCH_RESULT),
-    GOALS("Gol & 3+", RobotCategory.GOALS),
-    CORNER("Korner", RobotCategory.CORNER),
-    THROWIN("Taç", RobotCategory.THROW_IN),
-    CARD("Kırmızı Kart", RobotCategory.CARD),
+    MS("MS 1/X/2", PickCategory.MATCH_RESULT),
+    NEXT_GOAL("Devre / Gol", PickCategory.HALF_TIME_NEXT_GOAL),
+    GOALS("Gol & 3+", PickCategory.GOALS),
+    CORNER("Korner", PickCategory.CORNER),
+    THROWIN("Taç", PickCategory.THROW_IN),
+    CARD("Kırmızı Kart", PickCategory.CARD),
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,19 +106,20 @@ private enum class CardMarketFilter(val label: String, val category: RobotCatego
 fun MatchRadarCard(
     item: MatchRadarUiItem,
     onToggleFlag: (TacticalFlagType) -> Unit,
+    onOpenDetail: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val entity = item.entity
-    val analysis = item.analysis
+    val report: MasterDecisionReport = item.report
     var activeFilter by remember(entity.matchKey) { mutableStateOf(CardMarketFilter.ALL) }
 
-    val hasContradiction = analysis.valueAlerts.isNotEmpty()
+    val hasContradiction = report.valueOpportunities.isNotEmpty()
     val borderColor by animateColorAsState(
         targetValue = when {
-            entity.hasSharpDropAlert -> CrimsonAlert.copy(alpha = 0.8f)
+            report.sharpDropAlert -> CrimsonAlert.copy(alpha = 0.8f)
             hasContradiction -> SignalAmber.copy(alpha = 0.85f)
-            analysis.mode == AnalysisMode.FUSION_COMBINED -> ElectricEmerald.copy(alpha = 0.65f)
+            report.analysisMode == AnalysisMode.FUSION_COMBINED -> ElectricEmerald.copy(alpha = 0.65f)
             else -> BorderSlate
         },
         animationSpec = spring(),
@@ -127,7 +135,7 @@ fun MatchRadarCard(
         border = BorderStroke(1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Header row: Live/Pre-match + Analysis Mode Badge + %8+ sharp drop alert + delete
+            // Header row: Period / Minute + Analysis Mode Badge + %8+ sharp drop alert + delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -138,12 +146,17 @@ fun MatchRadarCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val periodBadgeText = when {
+                        report.period == MatchPeriod.HALF_TIME -> "DEVRE ARASI"
+                        report.period != MatchPeriod.PRE_MATCH && entity.minute > 0 -> "${entity.minute}' · ${report.period.label.uppercase(Locale.getDefault())}"
+                        else -> report.period.label.uppercase(Locale.getDefault())
+                    }
                     StatusBadge(
-                        text = if (entity.isLive) "${entity.minute}' CANLI" else "MAÇ ÖNCESİ",
-                        containerColor = if (entity.isLive) EmeraldDim else ElevatedSlate,
-                        contentColor = if (entity.isLive) ElectricEmerald else TextSecondary,
+                        text = periodBadgeText,
+                        containerColor = if (report.period != MatchPeriod.PRE_MATCH) EmeraldDim else ElevatedSlate,
+                        contentColor = if (report.period != MatchPeriod.PRE_MATCH) ElectricEmerald else TextSecondary,
                     )
-                    AnalysisModeBadge(mode = analysis.mode)
+                    AnalysisModeBadge(mode = report.analysisMode)
                     if (entity.lastScanSource.isNotBlank()) {
                         StatusBadge(
                             text = entity.lastScanSource,
@@ -151,7 +164,7 @@ fun MatchRadarCard(
                             contentColor = CyanTelemetry,
                         )
                     }
-                    if (entity.hasSharpDropAlert) {
+                    if (report.sharpDropAlert) {
                         StatusBadge(
                             text = stringResource(R.string.alert_drop_eight_percent),
                             containerColor = CrimsonDim,
@@ -231,7 +244,7 @@ fun MatchRadarCard(
                         openingOdd = entity.openingHomeOdd ?: homeOdd,
                         currentOdd = homeOdd,
                         dropPct = entity.homeDropPercent,
-                        truePct = analysis.matchResult.trueHomePct,
+                        truePct = report.trueHomePct,
                         modifier = Modifier.weight(1f),
                     )
                     OddTile(
@@ -239,7 +252,7 @@ fun MatchRadarCard(
                         openingOdd = entity.openingDrawOdd ?: drawOdd,
                         currentOdd = drawOdd,
                         dropPct = entity.drawDropPercent,
-                        truePct = analysis.matchResult.trueDrawPct,
+                        truePct = report.trueDrawPct,
                         modifier = Modifier.weight(1f),
                     )
                     OddTile(
@@ -247,15 +260,15 @@ fun MatchRadarCard(
                         openingOdd = entity.openingAwayOdd ?: awayOdd,
                         currentOdd = awayOdd,
                         dropPct = entity.awayDropPercent,
-                        truePct = analysis.matchResult.trueAwayPct,
+                        truePct = report.trueAwayPct,
                         modifier = Modifier.weight(1f),
                     )
                 }
             } else {
                 StatsOnlyProbabilityStrip(
-                    trueHomePct = analysis.matchResult.trueHomePct,
-                    trueDrawPct = analysis.matchResult.trueDrawPct,
-                    trueAwayPct = analysis.matchResult.trueAwayPct,
+                    trueHomePct = report.trueHomePct,
+                    trueDrawPct = report.trueDrawPct,
+                    trueAwayPct = report.trueAwayPct,
                 )
             }
 
@@ -263,6 +276,52 @@ fun MatchRadarCard(
             if (entity.hasStatsData) {
                 Spacer(modifier = Modifier.height(10.dp))
                 ScannedStatsSummaryGrid(entity = entity)
+            }
+
+            // History & Squad/Weather Summary strip
+            if (entity.hasHistoryData && entity.historySummaryText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = AmberDim.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = SignalAmber,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = entity.historySummaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                        )
+                    }
+                }
+            }
+
+            if (report.squadWeatherAdjustment.plainNotes.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = ElevatedSlate,
+                    border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        text = "Kadro & Hava: ${report.squadWeatherAdjustment.summaryText}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SignalAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
             }
 
             // Auto-Scan Momentum / Trend strip (last 3-5 scans)
@@ -296,11 +355,11 @@ fun MatchRadarCard(
                 }
             }
 
-            // Fusion Value / Contradiction Alerts ("DEĞERLİ FIRSAT / ÇELİŞKİ YAKALANDI")
-            if (analysis.valueAlerts.isNotEmpty()) {
+            // Value Opportunities
+            if (report.valueOpportunities.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    analysis.valueAlerts.forEach { alert ->
+                    report.valueOpportunities.forEach { alert ->
                         FusionValueAlertBanner(alert = alert)
                     }
                 }
@@ -309,7 +368,7 @@ fun MatchRadarCard(
             Spacer(modifier = Modifier.height(12.dp))
 
             // TOP FEATURED PICK ("En Yüksek Güvenli Tahmin")
-            TopFeaturedPickBanner(topPick = analysis.topFeaturedPick)
+            TopFeaturedPickBanner(topPick = report.topRecommendation)
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -380,6 +439,31 @@ fun MatchRadarCard(
                 )
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onOpenDetail,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("open_detail_${entity.matchKey}"),
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, CyanTelemetry.copy(alpha = 0.55f)),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = CyanTelemetry,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.match_detail_button),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CyanTelemetry,
+                )
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(color = BorderSlate)
             Spacer(modifier = Modifier.height(12.dp))
@@ -423,22 +507,54 @@ fun MatchRadarCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (activeFilter == CardMarketFilter.GOALS || activeFilter == CardMarketFilter.ALL) {
+            if ((activeFilter == CardMarketFilter.GOALS || activeFilter == CardMarketFilter.ALL) &&
+                (report.showHomeThreePlus || report.showAwayThreePlus)
+            ) {
                 IndividualThreePlusGoalsStrip(
                     homeTeam = entity.homeTeam,
                     awayTeam = entity.awayTeam,
-                    homeThreePlusPct = analysis.goals.homeThreePlusPct,
-                    awayThreePlusPct = analysis.goals.awayThreePlusPct,
-                    lambdaH = analysis.goals.lambdaHomeRemaining,
-                    lambdaA = analysis.goals.lambdaAwayRemaining,
+                    showHome = report.showHomeThreePlus,
+                    showAway = report.showAwayThreePlus,
+                    homeThreePlusPct = report.homeThreePlusPct,
+                    awayThreePlusPct = report.awayThreePlusPct,
+                    expectedHomeRemaining = report.expectedRemainingHomeGoals,
+                    expectedAwayRemaining = report.expectedRemainingAwayGoals,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
+            if (report.hiddenRealizedMarkets.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = ElevatedSlate.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, BorderSlate),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Gerçekleşen / kapanan gizlendi: ${report.hiddenRealizedMarkets.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
             val filteredPredictions = if (activeFilter.category == null) {
-                analysis.allRankedPredictions
+                report.allActivePicks
             } else {
-                analysis.allRankedPredictions.filter { it.category == activeFilter.category }
+                report.allActivePicks.filter { it.category == activeFilter.category }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -449,7 +565,7 @@ fun MatchRadarCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Tactical Summary Footer
+            // Plain Turkish Summary Footer
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = ElevatedSlate.copy(alpha = 0.7f),
@@ -468,7 +584,7 @@ fun MatchRadarCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = analysis.tacticalSummary,
+                        text = report.plainSummary,
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -483,6 +599,7 @@ private fun AnalysisModeBadge(mode: AnalysisMode) {
     val (bg, fg, icon) = when (mode) {
         AnalysisMode.FUSION_COMBINED -> Triple(EmeraldDim, ElectricEmerald, Icons.Rounded.AutoAwesome)
         AnalysisMode.STATS_ONLY -> Triple(CyanDim, CyanTelemetry, Icons.Rounded.BarChart)
+        AnalysisMode.HISTORY_ONLY -> Triple(AmberDim, SignalAmber, Icons.Rounded.History)
         AnalysisMode.ODDS_ONLY -> Triple(ElevatedSlate, TextSecondary, null)
     }
     StatusBadge(
@@ -516,7 +633,7 @@ private fun StatsOnlyProbabilityStrip(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "İpucu: Oranlar sekmesini de taratarak Füzyon & Çelişki analizini açın.",
+                text = "İpucu: Oranlar sekmesini de taratarak birleşik analiz ve fırsat uyarılarını açın.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
             )
@@ -547,7 +664,7 @@ private fun ScannedStatsSummaryGrid(entity: MatchRadarEntity) {
             add("Faul" to "${entity.homeFouls} - ${entity.awayFouls}")
         }
         if (entity.homeXg != null && entity.awayXg != null) {
-            add("xG" to String.format(Locale.US, "%.2f - %.2f", entity.homeXg, entity.awayXg))
+            add("Gol Beklentisi" to String.format(Locale.US, "%.2f - %.2f", entity.homeXg, entity.awayXg))
         }
         if (entity.homeYellowCards > 0 || entity.awayYellowCards > 0) {
             add("Sarı" to "${entity.homeYellowCards} - ${entity.awayYellowCards}")
@@ -619,7 +736,7 @@ private fun ScannedStatsSummaryGrid(entity: MatchRadarEntity) {
 }
 
 @Composable
-private fun FusionValueAlertBanner(alert: FusionValueAlert) {
+private fun FusionValueAlertBanner(alert: ValueOpportunity) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -655,7 +772,7 @@ private fun FusionValueAlertBanner(alert: FusionValueAlert) {
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = alert.detail,
+                    text = alert.plainDetail,
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -665,7 +782,7 @@ private fun FusionValueAlertBanner(alert: FusionValueAlert) {
 }
 
 @Composable
-private fun TopFeaturedPickBanner(topPick: RankedPrediction) {
+private fun TopFeaturedPickBanner(topPick: PredictionPick) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -709,10 +826,10 @@ private fun TopFeaturedPickBanner(topPick: RankedPrediction) {
                     color = TextPrimary,
                 )
                 Text(
-                    text = "${topPick.robotName} · Olasılık %${topPick.probabilityPct} · ${topPick.valueNote}",
+                    text = topPick.plainReason,
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -724,10 +841,12 @@ private fun TopFeaturedPickBanner(topPick: RankedPrediction) {
 private fun IndividualThreePlusGoalsStrip(
     homeTeam: String,
     awayTeam: String,
+    showHome: Boolean,
+    showAway: Boolean,
     homeThreePlusPct: Int,
     awayThreePlusPct: Int,
-    lambdaH: Double,
-    lambdaA: Double,
+    expectedHomeRemaining: Double,
+    expectedAwayRemaining: Double,
 ) {
     Surface(
         shape = MaterialTheme.shapes.small,
@@ -740,40 +859,44 @@ private fun IndividualThreePlusGoalsStrip(
                 .padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$homeTeam 3+ Gol",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "%$homeThreePlusPct · λ=${String.format(Locale.US, "%.2f", lambdaH)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (homeThreePlusPct >= 45) ElectricEmerald else TextPrimary,
-                )
+            if (showHome) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$homeTeam 3+ Gol",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%%%d · Kalan beklenti %.1f", homeThreePlusPct, expectedHomeRemaining),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (homeThreePlusPct >= 45) ElectricEmerald else TextPrimary,
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$awayTeam 3+ Gol",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "%$awayThreePlusPct · λ=${String.format(Locale.US, "%.2f", lambdaA)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (awayThreePlusPct >= 45) CyanTelemetry else TextPrimary,
-                )
+            if (showAway) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$awayTeam 3+ Gol",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%%%d · Kalan beklenti %.1f", awayThreePlusPct, expectedAwayRemaining),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (awayThreePlusPct >= 45) CyanTelemetry else TextPrimary,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RankedPredictionRow(prediction: RankedPrediction) {
+fun RankedPredictionRow(prediction: PredictionPick) {
     val badgeColor = when {
         prediction.confidenceScore >= 75 -> ElectricEmerald
         prediction.confidenceScore >= 58 -> CyanTelemetry
@@ -804,7 +927,7 @@ private fun RankedPredictionRow(prediction: RankedPrediction) {
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = prediction.valueNote,
+                    text = prediction.plainReason,
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )

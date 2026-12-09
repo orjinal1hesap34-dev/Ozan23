@@ -11,6 +11,7 @@ data class ScannedStatsData(
     val homeScore: Int,
     val awayScore: Int,
     val isLive: Boolean,
+    val matchPeriod: String = "PRE_MATCH",
     val homePossessionPct: Int? = null,
     val awayPossessionPct: Int? = null,
     val homeShots: Int? = null,
@@ -183,7 +184,9 @@ class StatsScannerRobot(
 
             val minute = OcrTextParsers.extractMinute(normalized)
             val scorePair = OcrTextParsers.extractScore(normalized)
+            val matchPeriod = OcrTextParsers.extractMatchPeriod(normalized, minute)
             val isLive = minute > 0 ||
+                matchPeriod != "PRE_MATCH" ||
                 OcrTextParsers.HALFTIME_REGEX.containsMatchIn(normalized) ||
                 scorePair != null
 
@@ -196,6 +199,7 @@ class StatsScannerRobot(
                 homeScore = scorePair?.first ?: 0,
                 awayScore = scorePair?.second ?: 0,
                 isLive = isLive,
+                matchPeriod = matchPeriod,
                 homePossessionPct = possession?.first,
                 awayPossessionPct = possession?.second,
                 homeShots = totalShots?.first,

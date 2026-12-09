@@ -11,6 +11,7 @@ data class ScannedOddsData(
     val homeScore: Int,
     val awayScore: Int,
     val isLive: Boolean,
+    val matchPeriod: String = "PRE_MATCH",
     val homeOdd: Double,
     val drawOdd: Double,
     val awayOdd: Double,
@@ -80,7 +81,9 @@ class OddsScannerRobot(
             val normalized = OcrTextParsers.foldForKeywords(cleanedText)
             val minute = OcrTextParsers.extractMinute(normalized)
             val scorePair = OcrTextParsers.extractScore(normalized)
+            val matchPeriod = OcrTextParsers.extractMatchPeriod(normalized, minute)
             val isLive = minute > 0 ||
+                matchPeriod != "PRE_MATCH" ||
                 OcrTextParsers.HALFTIME_REGEX.containsMatchIn(normalized) ||
                 scorePair != null
 
@@ -118,6 +121,7 @@ class OddsScannerRobot(
                 homeScore = scorePair?.first ?: 0,
                 awayScore = scorePair?.second ?: 0,
                 isLive = isLive,
+                matchPeriod = matchPeriod,
                 homeOdd = oddsTriple.first,
                 drawOdd = oddsTriple.second,
                 awayOdd = oddsTriple.third,
